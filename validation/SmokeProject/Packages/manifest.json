@@ -1,0 +1,5 @@
+{
+  "dependencies": {
+    "com.akeit0.unibench": "file:../../../Packages/com.akeit0.unibench"
+  }
+}

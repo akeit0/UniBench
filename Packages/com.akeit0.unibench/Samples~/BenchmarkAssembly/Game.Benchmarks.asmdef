@@ -1,0 +1,6 @@
+{
+  "name": "Game.Benchmarks",
+  "references": ["UniBench.Runtime"],
+  "includePlatforms": ["Editor", "WindowsStandalone64", "macOSStandalone"],
+  "defineConstraints": ["UNIBENCH"]
+}

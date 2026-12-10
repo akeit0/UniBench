@@ -1,0 +1,20 @@
+{
+  "name": "UniBench.Runtime",
+  "rootNamespace": "UniBench",
+  "defineConstraints": ["UNIBENCH"],
+  "includePlatforms": [
+    "WindowsStandalone64",
+    "macOSStandalone",
+    "Editor"
+  ],
+  "references": [
+    "Unity.Burst"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.unity.burst",
+      "expression": "1.0.0",
+      "define": "UNIBENCH_BURST"
+    }
+  ]
+}

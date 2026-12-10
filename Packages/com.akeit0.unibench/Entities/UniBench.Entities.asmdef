@@ -1,0 +1,26 @@
+{
+  "name": "UniBench.Entities",
+  "rootNamespace": "UniBench.Entities",
+  "references": [
+    "UniBench.Runtime",
+    "Unity.Entities",
+    "Unity.Collections",
+    "Unity.Burst"
+  ],
+  "includePlatforms": [
+    "WindowsStandalone64",
+    "macOSStandalone",
+    "Editor"
+  ],
+  "defineConstraints": [
+    "UNIBENCH",
+    "UNIBENCH_ENTITIES"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.unity.entities",
+      "expression": "1.0.0",
+      "define": "UNIBENCH_ENTITIES"
+    }
+  ]
+}

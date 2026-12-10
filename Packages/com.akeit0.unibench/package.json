@@ -1,0 +1,43 @@
+{
+  "name": "com.akeit0.unibench",
+  "displayName": "UniBench",
+  "version": "0.1.0",
+  "unity": "6000.3",
+  "description": "Player-side probes for Unity benchmarks.",
+  "license": "0BSD",
+  "samples": [
+    {
+      "displayName": "Benchmark Assembly",
+      "description": "Place benchmark registration scripts next to Game.Benchmarks.asmdef to compile them into opted-in desktop players.",
+      "path": "Samples~/BenchmarkAssembly"
+    },
+    {
+      "displayName": "Compare Implementations",
+      "description": "Compare three ways to sum an array with [Benchmark] and [Params] attributes. The source generator registers one case per method and length, and reports show ratios to the baseline.",
+      "path": "Samples~/CompareImplementations"
+    },
+    {
+      "displayName": "Chunk Generation",
+      "description": "Measure a deterministic 256-cell chunk on the player main thread.",
+      "path": "Samples~/ChunkGeneration"
+    },
+    {
+      "displayName": "Entities Crowd",
+      "description": "Measure a Burst-compiled ECS movement system over 10,000 entities in a private world. Requires com.unity.entities.",
+      "path": "Samples~/EntitiesCrowd"
+    },
+    {
+      "displayName": "MonoBehaviour Crowd",
+      "description": "Measure the Update phase of frames with 5,000 MonoBehaviours rotating their transforms.",
+      "path": "Samples~/MonoBehaviourCrowd"
+    },
+    {
+      "displayName": "Async Instantiate",
+      "description": "Measure Object.InstantiateAsync of 1,000 copies from the call to its completion, with the first operation reported separately.",
+      "path": "Samples~/AsyncInstantiate"
+    }
+  ],
+  "dependencies": {
+    "com.unity.modules.jsonserialize": "1.0.0"
+  }
+}

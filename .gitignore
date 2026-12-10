@@ -1,0 +1,10 @@
+**/bin/
+**/obj/
+__pycache__/
+*.gen.csproj
+*.gen.csproj.meta
+artifacts/
+**/Library/
+**/Temp/
+**/Logs/
+**/UserSettings/

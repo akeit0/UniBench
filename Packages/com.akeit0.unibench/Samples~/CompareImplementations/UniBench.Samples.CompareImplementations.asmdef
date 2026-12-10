@@ -1,0 +1,6 @@
+{
+  "name": "UniBench.Samples.CompareImplementations",
+  "references": ["UniBench.Runtime"],
+  "defineConstraints": ["UNIBENCH"],
+  "includePlatforms": ["WindowsStandalone64", "macOSStandalone"]
+}

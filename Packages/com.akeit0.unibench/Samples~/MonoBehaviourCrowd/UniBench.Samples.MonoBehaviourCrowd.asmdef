@@ -1,0 +1,11 @@
+{
+  "name": "UniBench.Samples.MonoBehaviourCrowd",
+  "references": [
+    "UniBench.Runtime"
+  ],
+  "defineConstraints": ["UNIBENCH"],
+  "includePlatforms": [
+    "WindowsStandalone64",
+    "macOSStandalone"
+  ]
+}

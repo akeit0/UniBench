@@ -1,0 +1,26 @@
+{
+  "name": "UniBench.Samples.EntitiesCrowd",
+  "references": [
+    "UniBench.Runtime",
+    "UniBench.Entities",
+    "Unity.Entities",
+    "Unity.Burst",
+    "Unity.Mathematics",
+    "Unity.Collections"
+  ],
+  "includePlatforms": [
+    "WindowsStandalone64",
+    "macOSStandalone"
+  ],
+  "defineConstraints": [
+    "UNIBENCH",
+    "UNIBENCH_ENTITIES"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.unity.entities",
+      "expression": "1.0.0",
+      "define": "UNIBENCH_ENTITIES"
+    }
+  ]
+}

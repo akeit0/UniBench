@@ -1,0 +1,58 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  protocol:
+    name: Protocol checks (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-python@v6
+        with:
+          python-version: 3.13
+      - name: Restore and build without warnings
+        run: |
+          dotnet restore src/UniBench.Cli --locked-mode
+          dotnet build src/UniBench.Cli -c Release --no-restore -warnaserror
+          dotnet build validation/PlayerFixture -c Release -warnaserror
+      - name: Source generator output compiles and registers cases
+        run: dotnet run --project validation/GeneratorCheck -c Release
+      - name: Committed source generator matches its source
+        shell: bash
+        run: |
+          git diff --exit-code -- Packages/com.akeit0.unibench/Runtime/Generator/ ||
+            { echo "::error::Rebuild src/UniBench.SourceGenerator in Release and commit the DLL."; exit 1; }
+      - name: CLI tool contains one bundled Unity package
+        run: python validation/pack.py
+      - name: Comparison statistics and CI verdicts
+        run: python validation/compare.py
+      - name: Startup protocol and failure evidence
+        run: python validation/startup.py
+      - name: Steady-state protocol and live paired comparison
+        run: python validation/steady.py
+      - name: Retain evidence from a failed run
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: protocol-evidence-${{ matrix.os }}
+          path: artifacts/
+          if-no-files-found: ignore
+          retention-days: 7

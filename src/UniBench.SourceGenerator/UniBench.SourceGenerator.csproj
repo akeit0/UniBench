@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Unity loads Roslyn source generators that target netstandard2.0 and Microsoft.CodeAnalysis 4.3. -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <IsRoslynComponent>true</IsRoslynComponent>
+    <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
+    <Deterministic>true</Deterministic>
+    <!-- The committed DLL must not change with each commit, so its version leaves out the source revision. -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <!-- No PDB: its ID would embed machine-specific source paths and line-ending-dependent checksums in the DLL. -->
+    <DebugType>none</DebugType>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <!-- The built generator ships inside the Unity package, next to the runtime it targets. -->
+    <PackageGeneratorPath>$(MSBuildThisFileDirectory)../../Packages/com.akeit0.unibench/Runtime/Generator/</PackageGeneratorPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="[4.3.0]" PrivateAssets="all" />
+    <!-- A pinned compiler, so every SDK emits the same bytes as the committed DLL. -->
+    <PackageReference Include="Microsoft.Net.Compilers.Toolset" Version="[5.0.0]" PrivateAssets="all" />
+  </ItemGroup>
+  <!-- Release builds refresh the copy in the package. Commit it with the generator source. -->
+  <Target Name="CopyToUnityPackage" AfterTargets="Build" Condition="'$(Configuration)' == 'Release'">
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(PackageGeneratorPath)" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

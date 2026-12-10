@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>unibench</ToolCommandName>
+    <PackageId>UniBench.Cli</PackageId>
+    <!-- The bundled runtime package is the single source of the shared release version. -->
+    <RuntimePackageManifest>$(MSBuildThisFileDirectory)../../Packages/com.akeit0.unibench/package.json</RuntimePackageManifest>
+    <Version>$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText($(RuntimePackageManifest))), '(?&lt;="version"\s*:\s*")[^"]+'))</Version>
+    <Authors>UniBench contributors</Authors>
+    <PackageLicenseExpression>0BSD</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="Editor/BenchmarkBuild.cs" />
+    <EmbeddedResource Include="Editor/BenchmarkBuild.cs" LogicalName="UniBench.BenchmarkBuild.cs" />
+    <Content Include="../../Packages/com.akeit0.unibench/**/*"
+             Exclude="../../Packages/com.akeit0.unibench/**/*.gen.csproj;../../Packages/com.akeit0.unibench/**/*.gen.csproj.meta"
+             LinkBase="RuntimePackage" CopyToOutputDirectory="PreserveNewest" Pack="false" />
+    <Compile Include="../../Packages/com.akeit0.unibench/Runtime/SteadyProtocol.cs" Link="SteadyProtocol.cs" />
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+</Project>
