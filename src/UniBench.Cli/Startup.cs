@@ -58,14 +58,11 @@ internal static class Startup
                 throw new InvalidDataException("Unexpected startup marker.");
             ticks = ready.Stamp - origin;
             var metadata = (await Receive(Next())).Packet;
-            using var json = JsonDocument.Parse(metadata.Buffer);
-            var root = json.RootElement;
-            if (!metadata.RemoteEndPoint.Equals(ready.Packet.RemoteEndPoint) ||
-                root.GetProperty("protocol").GetInt32() != 1 || root.GetProperty("token").GetString() != token)
+            var markerData = JsonSerializer.Deserialize<StartupMarker>(metadata.Buffer, Program.Json);
+            if (!metadata.RemoteEndPoint.Equals(ready.Packet.RemoteEndPoint) || markerData == null ||
+                markerData.protocol != StartupMarker.Version || markerData.token != token)
                 throw new InvalidDataException("Player protocol or launch token mismatch.");
-            info = root.Deserialize<PlayerInfo>(Program.Json);
-            if (info?.IsValid() != true)
-                throw new InvalidDataException("Invalid Unity build metadata or unsupported player platform/backend.");
+            info = Steady.VerifyPlayer(markerData, run.ExpectedGuid);
             await socket.SendAsync(tokenBytes, metadata.RemoteEndPoint, deadline.Token);
             await exit;
             if (player.ExitCode != 0) throw new IOException($"Player exited with code {player.ExitCode}.");
@@ -90,7 +87,7 @@ internal static class Startup
         }
         // The cancelled deadline stops a receiver still waiting after a failure. Observe its outcome.
         if (marker != null) await marker.ContinueWith(_ => { }, TaskScheduler.Default);
-        return new Trial(index, ticks, info, started ? player.ExitCode : null, error);
+        return new Trial(index, token, ticks, info, started ? player.ExitCode : null, error);
     }
 
     // Closing a socket does not wake a thread blocked in recv on macOS, so the thread waits in short

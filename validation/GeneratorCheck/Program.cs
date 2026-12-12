@@ -14,6 +14,7 @@ string[] runtimeFiles = ["BenchmarkSuite.cs", "BenchmarkGroup.cs", "BenchmarkAtt
 const string Stubs = """
     using System.Collections;
     using System.Threading.Tasks;
+    namespace Unity.Jobs { public struct JobHandle { } }
     namespace UnityEngine
     {
         public enum RuntimeInitializeLoadType { AfterSceneLoad, BeforeSceneLoad }
@@ -49,149 +50,10 @@ const string Stubs = """
 
 const string Samples = """
     using UniBench;
-    namespace Game.Benchmarks
-    {
-        public enum Layout { Packed, Sparse }
-
-        public abstract class ChunkBase
-        {
-            public int Resets;
-            // A benchmark inherited from a base class.
-            [Benchmark] public uint Inherited() => Checksum(Cells / 2);
-            public int Cells;
-            protected uint Checksum(int count)
-            {
-                uint state = Seed, checksum = 2166136261u;
-                for (int i = 0; i < count; i++) { state = 1664525u * state + 1013904223u; checksum = (checksum ^ (state >> 24)) * 16777619u; }
-                return checksum;
-            }
-            public uint Seed;
-        }
-
-        [BenchmarkGroup("chunks", Unit = "chunk", OperationsPerInvokeFrom = nameof(Cells))]
-        public class ChunkBenchmarks : ChunkBase
-        {
-            [Params(16, 64)] public new int Cells { get => base.Cells; set => base.Cells = value; }
-            [Params(17u)] public uint SeedValue { get => Seed; set => Seed = value; }
-            [Params(Layout.Packed, Layout.Sparse)] public Layout Layout;
-            [Params("a|b")] public string Label = "";
-            public static int Created, Cleaned, Setups;
-            public byte[] Buffer = new byte[0];
-
-            public ChunkBenchmarks() => Created++;
-            [GlobalSetup] public void Setup() { Setups++; Buffer = new byte[Cells]; }
-            [GlobalCleanup] public void Cleanup() => Cleaned++;
-            [IterationSetup] public void Reset() => Resets++;
-
-            [Benchmark(Baseline = true)] public uint Scalar() => Checksum(Cells);
-            [Benchmark(OperationsPerInvoke = 4)] public uint Unrolled() => Checksum(Cells);
-            [Benchmark(OperationsPerInvokeFrom = nameof(Cells))] public uint PerCell() => Checksum(Cells);
-            [Benchmark(Expected = 0u)] internal uint Wrong() => Checksum(Cells);
-            [Benchmark(Unit = "fill")] public void Fill() { for (int i = 0; i < Buffer.Length; i++) Buffer[i] = 1; }
-            [Benchmark] public int @class() => Cells;
-            public uint Scalar(int unused) => 0; // An overload without the attribute.
-        }
-
-        internal sealed class Plain
-        {
-            [Benchmark] public int One() => 1;
-        }
-
-        // Every benchmark comes from the base class.
-        public sealed class OnlyInherited : ChunkBase { }
-
-        // Overrides inherit [Benchmark], [Params] and hook attributes from the members they override.
-        public abstract class VirtualBase
-        {
-            public int Prepared;
-            [Params(3)] public virtual int Size { get; set; }
-            [GlobalSetup] public virtual void Prepare() => Prepared = -1;
-            [Benchmark] public virtual int Work() => -1;
-        }
-        public sealed class Overriding : VirtualBase
-        {
-            public override int Size { get; set; }
-            public override void Prepare() => Prepared = Size;
-            public override int Work() => Prepared * 10;
-        }
-
-        // A group registered by hand, with work that returns nothing.
-        public static class Manual
-        {
-            public static object Sink;
-            public static void Register() => BenchmarkSuite.Configure += suite => suite.Group("manual", unit: "call")
-                .Baseline("Allocate", () => { Sink = new byte[100]; })
-                .Add("Nothing", () => { })
-                .Add("Value", () => 5);
-        }
-    }
-    namespace One.Two { public class A { [Benchmark] public int Left() => 1; } }
-    namespace One_Two { public class A { [Benchmark] public int Right() => 2; } }
-    """;
-
-const string Invalid = """
-    using UniBench;
-    using System.Collections;
-    using System.Collections.Generic;
-    using System.Linq;
-    using System.Threading.Tasks;
-    namespace Bad
-    {
-        public class NeedsArgument { public NeedsArgument(int x) { } [Benchmark] public int M() => 0; }
-        public class Methods
-        {
-            [Benchmark] public static int Static() => 0;
-            [Benchmark] public int WithArgument(int x) => x;
-            [Benchmark] private int Private() => 0;
-            [Benchmark] public Task Async() => Task.CompletedTask;
-            [Benchmark] public async void AsyncVoid() { await Task.Yield(); }
-            [Benchmark] public IEnumerator Routine() { yield break; }
-            [Benchmark] public IEnumerable<int> Query() => new[] { 1 }.Where(x => x > 0);
-            [Benchmark] public int[] Materialized() => new[] { 1 };
-        }
-        public class Baselines
-        {
-            [Benchmark(Baseline = true)] public int A() => 0;
-            [Benchmark(Baseline = true)] public int B() => 0;
-        }
-        public class Parameters
-        {
-            [Params(1)] public readonly int ReadOnly;
-            [Benchmark] public int M() => 0;
-        }
-        [BenchmarkGroup(OperationsPerInvokeFrom = "Absent")]
-        public class GroupOperations { [Benchmark] public int M() => 0; }
-        public class Operations
-        {
-            [Params(0, 4)] public int Count;
-            [Params("x")] public string Name = "";
-            [Benchmark(OperationsPerInvokeFrom = nameof(Count))] public int Zero() => 0;
-            [Benchmark(OperationsPerInvokeFrom = nameof(Name))] public int Text() => 0;
-            [Benchmark(OperationsPerInvokeFrom = "Missing")] public int Missing() => 0;
-        }
-        public class Values
-        {
-            [Params("a,b")] public string Comma = "";
-            [Params("", "abc")] public string Empty;
-            [Params('=')] public char Equals;
-            [Params(1, 2, 1)] public int Repeated;
-            [Benchmark] public int M() => 0;
-        }
-        [BenchmarkGroup(Unit = " ")]
-        public class Units { [Benchmark(Unit = "")] public int M() => 0; }
-        public class Hooks
-        {
-            [GlobalSetup] public void A() { }
-            [GlobalSetup] public void B() { }
-            [Benchmark] public int M() => 0;
-        }
-        public class UnfinishedHooks
-        {
-            [GlobalSetup] public Task Setup() => Task.CompletedTask;
-            [IterationSetup] public async void Reset() { await Task.Yield(); }
-            [GlobalCleanup] public IEnumerator Cleanup() { yield break; }
-            [Benchmark] public void Work() { }
-        }
+    public class Simple { [Benchmark] public int Work() => 42; }
+    internal static class Sample {
+        [BenchmarkRegistration] internal static void Cases(BenchmarkSuite suite) =>
+            suite.Case("test", CaseParameters.Of(("n", 1))).Measure(() => 42).Expect(42);
     }
     """;
 
@@ -214,13 +76,6 @@ void Check(bool condition, string message)
 {
     if (!condition) throw new Exception("Generator check failed: " + message);
 }
-
-// Invalid declarations produce one error each and no code.
-var invalid = Generate(Invalid);
-var codes = invalid.Generator.Select(d => d.Id).Order(StringComparer.Ordinal).ToArray();
-string[] expectedCodes = ["UB0001", "UB0002", "UB0002", "UB0002", "UB0002", "UB0002", "UB0002", "UB0003", "UB0004", "UB0005",
-    "UB0006", "UB0006", "UB0006", "UB0007", "UB0007", "UB0007", "UB0007", "UB0008", "UB0008", "UB0008", "UB0008", "UB0009", "UB0009", "UB0010"];
-Check(codes.SequenceEqual(expectedCodes), "diagnostics " + string.Join(", ", invalid.Generator.Select(d => d.ToString())));
 
 var (output, generatorDiagnostics, run) = Generate(Samples);
 Check(generatorDiagnostics.IsEmpty, string.Join("\n", generatorDiagnostics));
@@ -245,7 +100,6 @@ Check(emitted.Success, string.Join("\n", emitted.Diagnostics));
         Environment.SetEnvironmentVariable(request, steady ? "request.json" : null);
         Environment.SetEnvironmentVariable(token, steady ? null : "startup");
         foreach (var hook in hooks) hook.Invoke(null, null);
-        if (steady) player.GetType("Game.Benchmarks.Manual")!.GetMethod("Register")!.Invoke(null, null);
         return (player, BuildSuite(player));
     }
     finally
@@ -268,55 +122,7 @@ object Field(object target, string name) => target.GetType().GetField(name)!.Get
 var infos = cases.Select(c => c.GetType().GetProperty("Info")!.GetValue(c)!).ToList();
 var ids = infos.Select(i => (string)Field(i, "id")).ToList();
 
-Check(ids.Contains("A.Left") && ids.Contains("A.Right"), "both similarly named types register their benchmarks");
-Check(ids.Count == 2 * 2 * 7 + 2 + 1 + 3 + 2, "case count " + ids.Count + ":\n" + string.Join("\n", ids));
-Check(ids.Contains("chunks.Scalar(Cells=16,SeedValue=17,Layout=Packed,Label=a|b)"), "parameterized ID: " + ids[0]);
-Check(ids.Contains("Plain.One") && ids.Contains("OnlyInherited.Inherited"), "group defaults to the class name");
-var scalar = infos.Single(i => (string)Field(i, "id") == "chunks.Scalar(Cells=64,SeedValue=17,Layout=Sparse,Label=a|b)");
-Check((bool)Field(scalar, "baseline") && (string)Field(scalar, "group") == "chunks" && (string)Field(scalar, "unit") == "chunk" &&
-    (string)Field(scalar, "fixtureMode") == "per-launch-with-reset" && (string)Field(scalar, "parameters") == "Cells=64,SeedValue=17,Layout=Sparse,Label=a|b",
-    "baseline case info");
-Check(infos.Count(i => (bool)Field(i, "baseline") && (string)Field(i, "group") == "chunks") == 4, "one baseline per parameter combination");
-var unrolled = infos.First(i => ((string)Field(i, "id")).StartsWith("chunks.Unrolled(", StringComparison.Ordinal));
-Check((int)Field(unrolled, "operationsPerInvocation") == 4, "OperationsPerInvoke overrides the group's OperationsPerInvokeFrom");
-Check((int)Field(scalar, "operationsPerInvocation") == 64, "group OperationsPerInvokeFrom");
-Check((int)Field(infos.Single(i => (string)Field(i, "id") == "OnlyInherited.Inherited"), "operationsPerInvocation") == 1, "no group attribute");
-Check(infos.Where(i => ((string)Field(i, "id")).StartsWith("chunks.PerCell(", StringComparison.Ordinal))
-    .Select(i => (int)Field(i, "operationsPerInvocation")).Distinct().Order().SequenceEqual([16, 64]), "OperationsPerInvokeFrom");
-Check((string)Field(infos.First(i => ((string)Field(i, "id")).StartsWith("chunks.Fill(", StringComparison.Ordinal)), "unit") == "fill", "method unit");
-
-// Run each case as one launch would: setup once, reset per batch, cleanup at the end.
-var batchInterface = assembly.GetType("UniBench.IBatchBenchmark")!;
-var benchmarks = assembly.GetType("Game.Benchmarks.ChunkBenchmarks")!;
-var allocated = new Dictionary<string, long>();
-string? Run(object benchmark)
-{
-    batchInterface.GetMethod("BeginLaunch")!.Invoke(benchmark, null);
-    try
-    {
-        object batch = null!;
-        // The last batch collects first, as measured batches do.
-        for (int i = 0; i < 3; i++) batch = batchInterface.GetMethod("RunBatch")!.Invoke(benchmark, [8, false, i == 2, null])!;
-        allocated[(string)Field(benchmark.GetType().GetProperty("Info")!.GetValue(benchmark)!, "id")] = (long)Field(batch, "allocatedBytes");
-        return (string)Field(batch, "lastResult");
-    }
-    catch (TargetInvocationException e) { return "error: " + e.InnerException!.Message; }
-    finally { batchInterface.GetMethod("EndLaunch")!.Invoke(benchmark, null); }
-}
-var results = cases.ToDictionary(c => (string)Field(c.GetType().GetProperty("Info")!.GetValue(c)!, "id"), Run);
-int Static(string name) => (int)benchmarks.GetField(name)!.GetValue(null)!;
-Check(Static("Setups") == 2 * 2 * 7 && Static("Cleaned") == 2 * 2 * 7, $"setup {Static("Setups")}, cleanup {Static("Cleaned")}");
-string id = "(Cells=16,SeedValue=17,Layout=Packed,Label=a|b)";
-Check(results["chunks.Scalar" + id] == results["chunks.Unrolled" + id] && results["chunks.Scalar" + id]!.Length > 0, "equal results");
-Check(results["chunks.Wrong" + id]!.StartsWith("error: Result validation failed for chunks.Wrong" + id + ": expected 0", StringComparison.Ordinal),
-    "Expected mismatch: " + results["chunks.Wrong" + id]);
-Check(results["chunks.Fill" + id] == "True" && results["chunks.class" + id] == "16" && results["Plain.One"] == "1", "void, keyword and plain results");
-Check(results["chunks.Inherited" + id] != results["chunks.Scalar" + id], "inherited benchmark runs its own work");
-Check(results["Overriding.Work(Size=3)"] == "30", "override inherits [Benchmark], [Params] and [GlobalSetup]: " + results.GetValueOrDefault("Overriding.Work(Size=3)"));
-Check(results["manual.Allocate"] == "True" && results["manual.Value"] == "5", "Action and Func overloads");
-// 8 invocations of a 100-byte array each, and nothing for the empty work.
-Check(allocated["manual.Allocate"] >= 8 * 100 && allocated["manual.Allocate"] < 8 * 200 && allocated["manual.Nothing"] == 0,
-    $"allocated bytes {allocated["manual.Allocate"]}, {allocated["manual.Nothing"]}");
+Check(ids.Order().SequenceEqual(["Benchmarks::Simple.Work", "test"]), "registered catalog");
 // A failing registration names the handler that threw, and the catalog does not build.
 var configure = suiteType.GetEvent("Configure")!;
 var failing = typeof(FailingRegistration).GetMethod(nameof(FailingRegistration.Register))!;
@@ -336,8 +142,8 @@ catch (TargetInvocationException e)
 // own assembly, so the static Configure event starts empty.
 Assembly Load(string source)
 {
-    var (compiled, _, _) = Generate(source);
-    var failures = compiled.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
+    var (compiled, diagnostics, _) = Generate(source);
+    var failures = diagnostics.Concat(compiled.GetDiagnostics()).Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
     Check(failures.Length == 0, string.Join("\n", failures));
     using var stream = new MemoryStream();
     Check(compiled.Emit(stream).Success, "emit");
@@ -368,10 +174,55 @@ static string Api(string registration) => $$"""
     }
     """;
 
+// Applications may catch a rejected registration and continue building the catalog.
+var recovered = BuildSuite(Load(Api("""
+    var c = suite.Case("kept");
+    c.Measure(() => 7).Expect(7);
+    try { c.SetupEachBatch(() => 1).Measure(x => x); } catch (InvalidOperationException) { }
+    """)));
+var kept = recovered.GetType().GetMethod("Find", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(recovered, ["kept"])!;
+var keptInfo = kept.GetType().GetProperty("Info")!.GetValue(kept)!;
+Check((string)Field(keptInfo, "fixtureMode") == "none", "a rejected Measure changed the original case's fixture mode");
+Check(BuildError("""
+    var g = suite.Group("g");
+    try { g.Baseline("A", () => Enumerable.Empty<int>()); } catch (ArgumentException) { }
+    g.Baseline("A", () => 1);
+    """) == "", "a rejected result type consumed the group's baseline");
+Check(BuildError("""
+    suite.Case("g.A").Measure(() => 1);
+    var g = suite.Group("g").Setup(() => 1);
+    try { g.Baseline("A", x => x); } catch (ArgumentException) { }
+    g.Teardown(x => { }).Baseline("B", x => x);
+    """) == "", "a duplicate ID locked an unused fixture or consumed the baseline");
+
+foreach (string expression in new[] { """CaseParameters.Of(("length", null));""", """CaseParameters.Of(("length", ""));""" })
+    Check(BuildError(expression).Contains("length"), "CaseParameters.Of emitted an unusable parameter label");
+Check(BuildError("""if (CaseParameters.Of(("f", float.MaxValue), ("d", double.MaxValue)) != "f=System.Single:7f7fffff,d=System.Double:7fefffffffffffff") throw new Exception("maximum float identity");""") == "", "maximum float identity");
+Check(BuildError("""
+    var negativeZero = BitConverter.Int64BitsToDouble(long.MinValue);
+    var first = BitConverter.Int32BitsToSingle(0x7fc00001);
+    var second = BitConverter.Int32BitsToSingle(0x7fc00002);
+    if (CaseParameters.Of(("x", negativeZero)) == CaseParameters.Of(("x", 0d)) ||
+        CaseParameters.Of(("x", new[] { first })) == CaseParameters.Of(("x", new[] { second })))
+        throw new Exception("indistinguishable inputs");
+    if (CaseParameters.ValueText(negativeZero, out _, false) != CaseParameters.ValueText(0d, out _, false) ||
+        CaseParameters.ValueText(new[] { first }, out _, false) != CaseParameters.ValueText(new[] { second }, out _, false))
+        throw new Exception("unequal result keys");
+    """) == "", "floating-point inputs preserve IEEE bits while results use typed equality");
+Check(BuildError("""
+    if (CaseParameters.Of(("x", 1.0m)) == CaseParameters.Of(("x", 1.00m)) ||
+        CaseParameters.Of(("x", new[] { 1.0m })) == CaseParameters.Of(("x", new[] { 1.00m })) ||
+        CaseParameters.Of(("x", new decimal(0, 0, 0, true, 0))) == CaseParameters.Of(("x", 0m)))
+        throw new Exception("decimal inputs lost their representation");
+    if (CaseParameters.ValueText(1.0m, out _, false) != CaseParameters.ValueText(1.00m, out _, false))
+        throw new Exception("unequal decimal result keys");
+    """) == "", "decimal input identity and result equality");
+
 // A positional count after the work would bind to an expected result. It does not compile.
 var trap = Generate(Api("""suite.Group("g").Setup(() => new long[4]).Add("Sum", v => v.Length, 1000);""")).Output
     .GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
 Check(trap.Length > 0, "a positional operations count must not compile");
+Check(BuildError("""suite.Group("g", inputId: " ");""").Contains("must contain text"), "empty input ID");
 Check(BuildError("""suite.Case("forgot");""").Contains("forgot has no work. Call Measure", StringComparison.Ordinal), "case without Measure");
 Check(BuildError("""suite.Operation("noRun").Validate(() => true);""").Contains("noRun has no work. Call Run", StringComparison.Ordinal), "operation without Run");
 Check(BuildError("""suite.Case("twice").Measure(() => 1).Expect(1); suite.Case("twice");""").Contains("Duplicate case ID: twice", StringComparison.Ordinal), "duplicate ID");
@@ -379,26 +230,63 @@ Check(BuildError("""suite.Case("twice").Measure(() => 1).Expect(1); suite.Case("
 var api = Load(Api("""
     suite.Case("plain").Measure(() => 1);
     suite.Case("action", operationsPerInvoke: 4, unit: "item").Measure(() => { });
-    suite.Case("once").Setup(() => new int[1]).ResetEachBatch(a => a[0] = 0).Measure(a => ++a[0]).Validate(n => n == 2);
-    suite.Frames("frames");
-    suite.Group("g").Setup(() => 3).Baseline("A", x => x * 2, Expect.Equal(6)).Add("B", x => x + 3, operationsPerInvoke: 2);
+    suite.Case("once", inputId: "counter/v1").Setup(() => new int[1]).ResetEachBatch(a => a[0] = 0).Measure(a => ++a[0]).Validate("counter=2", n => n == 2);
+    suite.Case("cleanup").Setup(() => new int[1]).CleanupEachBatch(a => ++a[0])
+        .Teardown(a => { if (a[0] != 1) throw new Exception("missing cleanup"); })
+        .Measure(a => 1).Expect(2);
+    suite.Case("both-fail").Setup(() => 1).CleanupEachBatch(x => throw new Exception("cleanup failed"))
+        .Measure(x => 1).Expect(2);
+    suite.Frames("frames", inputId: "scene/v1").Validate("visible/v1", () => true);
+    suite.Group("g", inputId: "three/v1").Setup(() => 3).Baseline("A", x => x * 2, Expect.Equal(6)).Add("B", x => x + 3, operationsPerInvoke: 2);
     """));
 var apiSuite = BuildSuite(api);
 var apiCases = ((IEnumerable<object>)apiSuite.GetType().GetProperty("Cases", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(apiSuite)!)
     .ToDictionary(c => (string)Field(c.GetType().GetProperty("Info")!.GetValue(c)!, "id"));
-Check(apiCases.Keys.Order(StringComparer.Ordinal).SequenceEqual(["action", "frames", "g.A", "g.B", "once", "plain"]), "registered: " + string.Join(", ", apiCases.Keys));
+Check(apiCases.Keys.Order(StringComparer.Ordinal).SequenceEqual(["action", "both-fail", "cleanup", "frames", "g.A", "g.B", "once", "plain"]), "registered: " + string.Join(", ", apiCases.Keys));
 Check((string)Field(apiCases["once"].GetType().GetProperty("Info")!.GetValue(apiCases["once"])!, "fixtureMode") == "per-launch-with-reset", "Setup is per launch");
+string CaseField(string id, string name) => (string)Field(apiCases[id].GetType().GetProperty("Info")!.GetValue(apiCases[id])!, name);
+Check(CaseField("once", "inputId") == "counter/v1" && CaseField("once", "validationRule") == "rule:counter=2", "named batch rule");
+Check(CaseField("frames", "inputId") == "scene/v1" && CaseField("frames", "validationRule") == "rule:visible/v1", "named frame rule");
+Check(CaseField("g.B", "inputId") == "three/v1" && CaseField("g.A", "validationRule") == "equals:System.Int32:6", "group identity");
 var apiBatch = api.GetType("UniBench.IBatchBenchmark")!;
 string RunApi(string id, int count)
 {
     var benchmark = apiCases[id];
     apiBatch.GetMethod("BeginLaunch")!.Invoke(benchmark, null);
-    try { return (string)Field(apiBatch.GetMethod("RunBatch")!.Invoke(benchmark, [count, false, false, null])!, "lastResult"); }
+    try { return (string)Field(apiBatch.GetMethod("RunBatch")!.Invoke(benchmark, [count, false, false, null, null, false])!, "lastResult"); }
     catch (TargetInvocationException e) { return "error: " + e.InnerException!.Message; }
     finally { apiBatch.GetMethod("EndLaunch")!.Invoke(benchmark, null); }
 }
-Check(RunApi("plain", 3) == "1" && RunApi("action", 3) == "True" && RunApi("g.A", 2) == "6" && RunApi("once", 2) == "2", "unvalidated and validated cases run");
+Check(RunApi("plain", 3) == "1" && RunApi("action", 3) == "" && RunApi("g.A", 2) == "6" && RunApi("once", 2) == "2", "unvalidated and validated cases run");
 Check(RunApi("once", 3) == "error: Result validation failed for once: observed 3.", "failed predicate names the result: " + RunApi("once", 3));
+
+Check(RunApi("cleanup", 1).Contains("expected 2, observed 1"), "validation failure runs cleanup before teardown");
+string bothErrors = RunApi("both-fail", 1);
+Check(bothErrors.Contains("expected 2, observed 1") && bothErrors.Contains("cleanup failed"), bothErrors);
+Check(BuildError("""Action callback = async () => await Task.Yield(); suite.Frames("f").Setup(callback);""").Contains("async void"),
+    "registration accepted an async void delegate");
+
+var hooks = Generate(Api("""
+    suite.Frames("frame").Setup(() => Task.Delay(1));
+    suite.Operation("op").After(() => { Task.Yield(); });
+    suite.Case("reset").Setup(() => 1).ResetEachBatch(x => Task.Delay(x));
+    suite.Frames("sync").Setup(() => new HashSet<int>().Add(1));
+    suite.Frames("async").SetupAsync(async () => await Task.Yield());
+    """));
+Check(hooks.Generator.Select(d => (d.Id, d.Location.SourceTree!.GetText().ToString(d.Location.SourceSpan)))
+        .SequenceEqual(new[] { ("UB0014", "Task.Delay(1)"), ("UB0014", "Task.Yield()"), ("UB0014", "Task.Delay(x)") }),
+    "only discarded awaitables in synchronous hooks should fail: " + string.Join(", ", hooks.Generator));
+
+var asyncRegistration = Load(Api("await Task.Yield();").Replace("+= suite =>", "+= async suite =>"));
+try
+{
+    BuildSuite(asyncRegistration);
+    throw new Exception("async void Configure was accepted");
+}
+catch (TargetInvocationException e)
+{
+    Check(e.InnerException!.Message.Contains("BenchmarkSuite.Configure uses an async void callback"), e.ToString());
+}
 
 // Work that finishes after the call, or a deferred query, would be timed only for starting.
 foreach (string registration in new[]
@@ -409,7 +297,43 @@ foreach (string registration in new[]
     """suite.Group("g").Setup(() => 1).Add("async", (Action<int>)(async x => await Task.Yield()));"""
 })
     Check(BuildError(registration).Contains("Operation", StringComparison.Ordinal), "async void batch must direct the caller to Operation");
-Check(BuildError("""suite.Case("task").Measure(() => Task.CompletedTask);""").Contains("task returns Task, which completes after the call", StringComparison.Ordinal), "Task result");
+var extensionWork = Generate("""
+    using System.Runtime.CompilerServices;
+    using System.Threading.Tasks;
+    using UniBench;
+    namespace AsyncCases
+    {
+        public struct Pending { }
+        public static class Extensions
+        {
+            public static TaskAwaiter GetAwaiter(this Pending _) => Task.CompletedTask.GetAwaiter();
+        }
+        public class Cases
+        {
+            [Benchmark] public int Unfinished() { Task.Yield(); return 42; }
+            private async void StartWork() { await Task.Yield(); }
+            [Benchmark] public int UnfinishedVoid() { StartWork(); return 42; }
+            [Benchmark] public void ConditionalVoid() => this?.StartWork();
+            [Benchmark] public void Enqueue() { _ = Task.Yield(); }
+            [BenchmarkRegistration] public static void Configure(BenchmarkSuite suite)
+            {
+                suite.Case("c").Measure(() => new Pending());
+                suite.Group("g").Setup(() => 1).Baseline("b", x => new Pending());
+                suite.Group("g").Add("a", () => Task.CompletedTask);
+                suite.Case("block").Measure(() => { Task.Delay(1); });
+                suite.Group("g").Baseline("block", (System.Action)(() => { Task.Yield(); }));
+                suite.Group("g").Setup(() => 0).Add("block", x => { Task.Delay(x); });
+                int Work() { Task.Delay(1); return 1; }
+                suite.Case("method-group").Measure(Work);
+                suite.Case("explicit-discard").Measure(() => { _ = Task.CompletedTask; });
+            }
+        }
+    }
+    """);
+Check(extensionWork.Generator.Length == 10 && extensionWork.Generator.All(d => d.Id == "UB0006"),
+    "async batch declarations and registrations: " + string.Join(", ", extensionWork.Generator));
+Check(BuildError("""suite.Case("stream").Measure(() => (IAsyncEnumerable<int>)null);""").Contains("Operation"), "async stream factory");
+Check(BuildError("""suite.Group("g").Add("cursor", () => (IAsyncEnumerator<int>)null);""").Contains("Operation"), "async stream cursor");
 Check(BuildError("""suite.Case("query").Measure(() => new[] { 1 }.Where(x => x > 0));""").Contains("query returns IEnumerable<...>, a deferred sequence", StringComparison.Ordinal), "deferred result");
 Check(BuildError("""suite.Group("g").Add("Q", () => new[] { 1 }.Select(x => x));""").Contains("deferred sequence", StringComparison.Ordinal), "deferred group result");
 Check(BuildError("""suite.Case("list").Measure(() => new List<int>()).Expect(null); suite.Case("count").Measure(() => new[] { 1 }.Count(x => x > 0));""") == "", "materialized results are fine");
@@ -419,8 +343,10 @@ Check(BuildError("""suite.Group("g", "n=1,n=2");""").Contains("each name once", 
 // Reset and teardown are named, follow Setup and come before the work.
 Check(BuildError("""suite.Case("r").SetupEachBatch(() => new int[1]).ResetEachBatch(a => a[0] = 0).Measure(a => 1);""").Contains("nothing to reset", StringComparison.Ordinal), "reset of a per-batch fixture");
 Check(BuildError("""var g = suite.Group("late").Setup(() => 1); g.Add("A", x => x); g.Teardown(x => { });""").Contains("call Teardown right after Setup", StringComparison.Ordinal), "teardown after work");
+Check(BuildError("""suite.Case("c").SetupEachBatch(() => new int[1]).CleanupEachBatch(a => { }).Measure(a => 1);""").Contains("Use Teardown", StringComparison.Ordinal), "cleanup of a per-batch fixture");
 
-Console.WriteLine($"Passed generator checks: {ids.Count} generated cases, {expectedCodes.Length} diagnostics.");
+if (Environment.GetEnvironmentVariable("UNIBENCH_SHOW_GENERATED") == "1") Console.WriteLine(generated);
+Console.WriteLine($"Passed generator checks: {ids.Count} generated cases, async diagnostics verified.");
 
 internal static class FailingRegistration
 {

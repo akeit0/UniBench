@@ -9,6 +9,7 @@
   ],
   "includePlatforms": [
     "WindowsStandalone64",
+    "iOS",
     "macOSStandalone",
     "Editor"
   ],

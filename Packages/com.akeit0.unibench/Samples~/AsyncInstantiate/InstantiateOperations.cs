@@ -13,16 +13,11 @@ namespace UniBenchSamples.Operations
         private static GameObject template;
         private static AsyncInstantiateOperation<GameObject> operation;
 
-        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
-        private static void Register()
-        {
-            if (BenchmarkSuite.IsRequested) BenchmarkSuite.Configure += Configure;
-        }
-
-        private static void Configure(BenchmarkSuite suite) =>
-            suite.Operation("objects.instantiate-async/v1", parameters: "copies=1000,children=8")
+        [BenchmarkRegistration]
+        internal static void Configure(BenchmarkSuite suite) =>
+            suite.Operation("objects.instantiate-async/v2", parameters: "copies=1000,children=8")
                 .Setup(CreateTemplate)
-                .Run(() => operation = Object.InstantiateAsync(template, Copies))
+                .RunAsyncOperation(() => operation = Object.InstantiateAsync(template, Copies))
                 .After(DestroyCopies)
                 .Validate(() => operation.Result.Length == Copies && operation.Result[0].transform.childCount == 8);
 
@@ -30,7 +25,7 @@ namespace UniBenchSamples.Operations
         {
             template = new GameObject("Template");
             for (int i = 0; i < 8; i++)
-                new GameObject("Child " + i, typeof(BoxCollider)).transform.SetParent(template.transform, false);
+                new GameObject("Child " + i, typeof(MeshFilter)).transform.SetParent(template.transform, false);
             template.SetActive(false);
         }
 

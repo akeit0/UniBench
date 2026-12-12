@@ -1,7 +1,7 @@
 """Exercise the startup protocol and optionally validate native players from build manifests."""
 
+from archive import read, write
 import argparse
-import json
 import math
 import os
 from pathlib import Path
@@ -40,12 +40,8 @@ def invoke(cli, *args, code=0, env=None, timeout=90):
     return result
 
 
-def read(path):
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
 def check_player(cli, build, output):
-    invoke(cli, "startup", build["player"], "--launches", 2, "--timeout", 60, "--headless", "--out", output,
+    invoke(cli, "startup", build["player"], "--launches", 2, "--timeout-seconds", 60, "--headless", "--out", output,
            timeout=140)
     path, = output.glob("startup-*/run.json")
     run = read(path)
@@ -56,6 +52,8 @@ def check_player(cli, build, output):
         assert trial["index"] == i and trial["exitCode"] == 0 and trial["error"] is None and trial["ticks"] > 0
         assert player["backend"] == build["backend"] and player["buildGuid"] == build["buildGuid"]
         assert player["unity"] == build["selectedEditor"] and not player["development"]
+        assert player["provenance"] == build["provenance"]
+        assert player["provenance"]["builderModuleId"] == build["builder"]["moduleId"]
         assert player.get("buildSettings") == build["observedPlayer"].get("buildSettings")
     milliseconds = [t["ticks"] * 1000 / run["frequency"] for t in run["trials"]]
     report = invoke(cli, "report", path).stdout
@@ -72,7 +70,7 @@ def check_protocol(cli, fixture, output):
         ("failed-shutdown", 1, 10, "exited with code 18"),
     ]:
         directory = output / scenario
-        result = invoke(cli, "startup", fixture, "--launches", count, "--timeout", deadline, "--out", directory,
+        result = invoke(cli, "startup", fixture, "--launches", count, "--timeout-seconds", deadline, "--out", directory,
                         env={**os.environ, "UNIBENCH_FIXTURE_SCENARIO": scenario}, code=1, timeout=30)
         path, = directory.glob("startup-*/run.json")
         run = read(path)
@@ -89,7 +87,7 @@ def check_protocol(cli, fixture, output):
         elif scenario == "bad-token":
             assert failed["ticks"] > 0 and failed["player"] is None
         else:
-            assert failed["exitCode"] == 18 and failed["ticks"] > 0 and failed["player"]["unity"] == "fixture"
+            assert failed["exitCode"] == 18 and failed["ticks"] > 0 and failed["player"]["unity"] == "6000.6.11f1"
         replay = invoke(cli, "report", path, code=1)
         assert "Incomplete run. Launch" in replay.stderr and error in replay.stderr and "median" not in replay.stdout
 
@@ -98,16 +96,16 @@ def check_protocol(cli, fixture, output):
     known = read(partial)
     first = known["trials"][0]
     known.update(frequency=2000, launches=4,
-                 trials=[dict(first, index=i, ticks=t) for i, t in enumerate([2, 200, 10, 6], 1)])
+                 trials=[dict(first, token=f"{i:032x}", index=i, ticks=t) for i, t in enumerate([2, 200, 10, 6], 1)])
     known_path = output / "known.json"
-    known_path.write_text(json.dumps(known), encoding="utf-8")
+    write(known_path, known)
     report = invoke(cli, "report", known_path).stdout
     assert "4 launches: median 4.000 ms (range 1.000–100.000 ms)" in report, report
     # These Windows tick counts put the median exactly halfway between two displayed values.
     ticks = [14906236, 7000514]
-    known.update(frequency=10000000, launches=2, trials=[dict(first, index=i, ticks=t) for i, t in enumerate(ticks, 1)])
+    known.update(frequency=10000000, launches=2, trials=[dict(first, token=f"{i:032x}", index=i, ticks=t) for i, t in enumerate(ticks, 1)])
     boundary_path = output / "rounding-boundary.json"
-    boundary_path.write_text(json.dumps(known), encoding="utf-8")
+    write(boundary_path, known)
     check_median(invoke(cli, "report", boundary_path).stdout, [t * 100 for t in ticks])
     print("Passed startup failure, partial evidence, and known-median replay checks.", flush=True)
 

@@ -1,0 +1,7 @@
+{
+  "name": "UniBench.Editor.Bench",
+  "rootNamespace": "UniBench.Editor",
+  "references": ["UniBench.Runtime"],
+  "includePlatforms": ["Editor"],
+  "defineConstraints": ["UNIBENCH"]
+}

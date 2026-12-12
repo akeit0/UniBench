@@ -1,22 +1,25 @@
-#if UNIBENCH && (UNITY_STANDALONE_WIN || UNITY_STANDALONE_OSX)
+#if UNIBENCH && (UNITY_STANDALONE_WIN || UNITY_STANDALONE_OSX || UNITY_IOS)
 using UniBench;
 
-// Registered by the UniBench source generator, with no Configure callback in this file. Times are per
-// byte at every length, and neither method allocates.
-[BenchmarkGroup(Unit = "byte", OperationsPerInvokeFrom = nameof(Cells))]
-public class GeneratedChecksum
+public static class GeneratedChecksum
 {
-    [Params(64, 256)] public int Cells;
-    private byte[] cells;
-
-    [GlobalSetup] public void Setup()
+    [BenchmarkRegistration]
+    internal static void Configure(BenchmarkSuite suite)
     {
-        cells = new byte[Cells];
-        for (int i = 0; i < cells.Length; i++) cells[i] = (byte)(i * 31 + 7);
+        foreach (int count in new[] { 64, 256 })
+            suite.Group("Checksum", CaseParameters.Of(("Cells", count)), unit: "byte")
+                .Setup(() => Create(count))
+                .Baseline("Scalar", Scalar, operationsPerInvoke: count)
+                .Add("Unrolled", Unrolled, operationsPerInvoke: count);
     }
 
-    [Benchmark(Baseline = true)]
-    public uint Scalar()
+    private static byte[] Create(int count)
+    {
+        var cells = new byte[count];
+        for (int i = 0; i < cells.Length; i++) cells[i] = (byte)(i * 31 + 7);
+        return cells;
+    }
+    private static uint Scalar(byte[] cells)
     {
         uint hash = 2166136261u;
         for (int i = 0; i < cells.Length; i++) hash = (hash ^ cells[i]) * 16777619u;
@@ -24,8 +27,7 @@ public class GeneratedChecksum
     }
 
     // Same answer, fewer loop iterations.
-    [Benchmark]
-    public uint Unrolled()
+    private static uint Unrolled(byte[] cells)
     {
         uint hash = 2166136261u;
         int i = 0;

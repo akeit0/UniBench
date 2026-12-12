@@ -24,15 +24,10 @@ namespace UniBenchSamples.MonoBehaviours
         private const int Count = 5000;
         private static readonly List<Spinner> Spinners = new List<Spinner>(Count);
 
-        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
-        private static void Register()
-        {
-            if (BenchmarkSuite.IsRequested) BenchmarkSuite.Configure += Configure;
-        }
-
-        private static void Configure(BenchmarkSuite suite) =>
+        [BenchmarkRegistration]
+        internal static void Configure(BenchmarkSuite suite) =>
             suite.Frames("monobehaviour.crowd.update/v1", parameters: "objects=5000", scope: FrameScope.Update)
-                .Setup(Spawn)
+                .SetupCoroutine(Spawn)
                 .Validate(AllUpdatedTogether);
 
         private static IEnumerator Spawn()

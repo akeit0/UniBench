@@ -40,36 +40,46 @@ namespace UniBench.BuildTools
             public string[] scenes;
             public bool generatedScene;
             public bool allocations;
-            public string[] releaseScripts;
+            public string[] workloadScripts;
         }
 
-        [CliCommand("unibench_build", "Build the standalone player described by the UniBench request.")]
+        public static void ExportIos() => Build();
+
+        [CliCommand("unibench_build", "Build the player described by the UniBench request.")]
         public static string Build()
         {
             string path = Path.Combine(Directory.GetParent(Application.dataPath).FullName, "unibench-request.json");
             var r = JsonUtility.FromJson<Request>(File.ReadAllText(path));
             bool windows = r.target == "win-x64";
-            if (!windows && r.target != "macos-arm64") throw new ArgumentException("Unsupported target: " + r.target);
-            var target = windows ? BuildTarget.StandaloneWindows64 : BuildTarget.StandaloneOSX;
+            bool ios = r.target == "ios-arm64";
+            if (!windows && !ios && r.target != "macos-arm64") throw new ArgumentException("Unsupported target: " + r.target);
+            var target = ios ? BuildTarget.iOS : windows ? BuildTarget.StandaloneWindows64 : BuildTarget.StandaloneOSX;
+            var namedTarget = ios ? NamedBuildTarget.iOS : NamedBuildTarget.Standalone;
             string implementation = r.backend == "mono" ? "Mono2x" : r.backend;
             var backend = (ScriptingImplementation)Enum.Parse(typeof(ScriptingImplementation), implementation, true);
-            PlayerSettings.SetScriptingBackend(NamedBuildTarget.Standalone, backend);
+            PlayerSettings.SetScriptingBackend(namedTarget, backend);
             // This is the CLI's private copy of the project, so these settings never reach the user's project.
             if (r.il2cppCompilerConfiguration.Length > 0)
-                PlayerSettings.SetIl2CppCompilerConfiguration(NamedBuildTarget.Standalone,
+                PlayerSettings.SetIl2CppCompilerConfiguration(namedTarget,
                     (Il2CppCompilerConfiguration)Enum.Parse(typeof(Il2CppCompilerConfiguration), r.il2cppCompilerConfiguration));
             if (r.il2cppCodeGeneration.Length > 0)
-                PlayerSettings.SetIl2CppCodeGeneration(NamedBuildTarget.Standalone,
+                PlayerSettings.SetIl2CppCodeGeneration(namedTarget,
                     (Il2CppCodeGeneration)Enum.Parse(typeof(Il2CppCodeGeneration), r.il2cppCodeGeneration));
             if (r.managedStrippingLevel.Length > 0)
-                PlayerSettings.SetManagedStrippingLevel(NamedBuildTarget.Standalone,
+                PlayerSettings.SetManagedStrippingLevel(namedTarget,
                     (ManagedStrippingLevel)Enum.Parse(typeof(ManagedStrippingLevel), r.managedStrippingLevel));
             if (r.incrementalGc.Length > 0) PlayerSettings.gcIncremental = r.incrementalGc == "enabled";
-            // Platform extension assemblies are optional per editor installation.
-            string module = windows ? "WindowsStandalone" : "OSXStandalone";
-            var settings = Type.GetType($"UnityEditor.{module}.UserBuildSettings, UnityEditor.{module}.Extensions", true);
-            var architecture = settings.GetProperty("architecture", BindingFlags.Static | BindingFlags.Public);
-            architecture.SetValue(null, Enum.Parse(architecture.PropertyType, windows ? "x64" : "ARM64"));
+            PlayerSettings.SplashScreen.show = false;
+            if (ios)
+                PlayerSettings.iOS.sdkVersion = iOSSdkVersion.DeviceSDK;
+            else
+            {
+                // Platform extension assemblies are optional per editor installation.
+                string module = windows ? "WindowsStandalone" : "OSXStandalone";
+                var settings = Type.GetType($"UnityEditor.{module}.UserBuildSettings, UnityEditor.{module}.Extensions", true);
+                var architecture = settings.GetProperty("architecture", BindingFlags.Static | BindingFlags.Public);
+                architecture.SetValue(null, Enum.Parse(architecture.PropertyType, windows ? "x64" : "ARM64"));
+            }
 
             var scenes = EditorBuildSettings.scenes.Where(s => s.enabled).Select(s => s.path).ToArray();
             bool generated = scenes.Length == 0;
@@ -81,10 +91,8 @@ namespace UniBench.BuildTools
                 scenes = new[] { scenePath };
             }
             var defines = new[] { "UNIBENCH" };
-            // An allocation player is a development player, for the profiler's allocation counters. Unity
-            // compiles a development player's scripts without optimizations, which can change what they
-            // allocate, so the build replaces them with a release compilation before packaging or IL2CPP.
-            ReleaseScripts.Prepare(r.allocations ? target : (BuildTarget?)null, defines);
+            // Keep development-player counters but compile the workload with the timed player's options and variant.
+            WorkloadScripts.Prepare(r.allocations ? target : (BuildTarget?)null, defines);
             BuildReport report;
             try
             {
@@ -95,25 +103,25 @@ namespace UniBench.BuildTools
                     extraScriptingDefines = defines
                 });
             }
-            finally { ReleaseScripts.Prepare(null, defines); }
+            finally { WorkloadScripts.Prepare(null, defines); }
             if (report.summary.result != BuildResult.Succeeded || report.summary.platform != target ||
                 ((report.summary.options & BuildOptions.Development) != 0) != r.allocations ||
-                PlayerSettings.GetScriptingBackend(NamedBuildTarget.Standalone) != backend)
+                PlayerSettings.GetScriptingBackend(namedTarget) != backend)
                 throw new InvalidOperationException("Benchmark build failed: " + report.summary.result);
-            if (r.allocations && ReleaseScripts.Replaced.Count != ReleaseScripts.Expected.Count)
-                throw new InvalidOperationException("The build did not replace every script assembly with its release compilation. Replaced: " +
-                    string.Join(", ", ReleaseScripts.Replaced) + ". Compiled: " + string.Join(", ", ReleaseScripts.Expected));
+            if (r.allocations && WorkloadScripts.Replaced.Count != WorkloadScripts.Expected.Count)
+                throw new InvalidOperationException("The build did not replace every script assembly with the timed workload compilation. Replaced: " +
+                    string.Join(", ", WorkloadScripts.Replaced) + ". Compiled: " + string.Join(", ", WorkloadScripts.Expected));
             var receipt = new Receipt { unity = Application.unityVersion, buildGuid = report.summary.guid.ToString(),
                 target = r.target, backend = r.backend, scenes = scenes, generatedScene = generated,
-                allocations = r.allocations, releaseScripts = ReleaseScripts.Replaced.ToArray() };
+                allocations = r.allocations, workloadScripts = WorkloadScripts.Replaced.ToArray() };
             File.WriteAllText(r.receipt, JsonUtility.ToJson(receipt, true));
             return r.output;
         }
     }
 
-    // Compiles the player's scripts as release and swaps them in for the development build's debug
-    // compilation. Runs first, so other processors of the script assemblies see the release ones.
-    public sealed class ReleaseScripts : IPostBuildPlayerScriptDLLs
+    // Replace the development build's scripts before other processors run. The non-development
+    // compilation inherits the target's managed code variant on Unity 6.6 and later.
+    public sealed class WorkloadScripts : IPostBuildPlayerScriptDLLs
     {
         internal static readonly System.Collections.Generic.List<string> Expected = new System.Collections.Generic.List<string>();
         internal static readonly System.Collections.Generic.List<string> Replaced = new System.Collections.Generic.List<string>();
@@ -127,7 +135,7 @@ namespace UniBench.BuildTools
             if (target == null) return;
             Expected.Clear();
             Replaced.Clear();
-            string output = Path.GetFullPath("Temp/UniBenchReleaseScripts");
+            string output = Path.GetFullPath("Temp/UniBenchWorkloadScripts");
             if (Directory.Exists(output)) Directory.Delete(output, true);
             var result = PlayerBuildInterface.CompilePlayerScripts(new ScriptCompilationSettings
             {
@@ -135,9 +143,9 @@ namespace UniBench.BuildTools
                 options = ScriptCompilationOptions.None, extraScriptingDefines = defines
             }, output);
             if (result.assemblies == null || result.assemblies.Count == 0)
-                throw new InvalidOperationException("Release compilation of the player scripts failed. See the editor log.");
+                throw new InvalidOperationException("Workload compilation of the player scripts failed. See the editor log.");
             Expected.AddRange(Directory.GetFiles(output, "*.dll").Select(Path.GetFileName).OrderBy(a => a, StringComparer.Ordinal));
-            if (Expected.Count == 0) throw new InvalidOperationException("Release compilation produced no script assemblies.");
+            if (Expected.Count == 0) throw new InvalidOperationException("Workload compilation produced no script assemblies.");
             directory = output;
         }
 

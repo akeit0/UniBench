@@ -1,4 +1,4 @@
-using System.IO.Enumeration;
+using UniBench;
 using System.Text.Json;
 
 namespace UniBench.Cli;
@@ -22,19 +22,27 @@ internal sealed class CaseSelection
             throw new ArgumentException("Case IDs and filters must be nonempty.");
     }
 
-    // Listing never needs graphics, so the catalog probe always runs headless.
-    internal async Task<string[]> Discover(string player, string directory, int timeout, CancellationToken cancel)
+    // Desktop catalog probes run headless. iOS launches the app in the foreground.
+    internal async Task<string[]> Discover(PlayerTarget player, string directory, int timeout, CancellationToken cancel, IosDevice? device = null)
     {
-        var response = await Steady.Catalog(player, directory, timeout, true, cancel);
-        var catalog = response.cases.Select(c => c.id).ToHashSet(StringComparer.Ordinal);
-        if (catalog.Count != response.cases.Count || catalog.Any(string.IsNullOrWhiteSpace))
+        var response = await Steady.Catalog(player, directory, timeout, device == null, cancel, device);
+        return Select(response.cases.Select(c => c.id), player.Path);
+    }
+
+    // The selected IDs of a catalog, in ordinal order. source names the catalog in errors.
+    internal string[] Select(IEnumerable<string> ids, string source)
+    {
+        var list = ids.ToList();
+        var catalog = list.ToHashSet(StringComparer.Ordinal);
+        string player = source;
+        if (catalog.Count != list.Count || catalog.Any(string.IsNullOrWhiteSpace))
             throw new InvalidDataException("Player returned a duplicate or empty catalog ID: " + player);
         HashSet<string> selected = new(Ids, StringComparer.Ordinal);
         foreach (string id in Ids)
             if (!catalog.Contains(id)) throw new ArgumentException($"Missing case '{id}' in {player}.");
         foreach (string filter in Filters)
         {
-            var matches = catalog.Where(id => FileSystemName.MatchesSimpleExpression(filter, id, ignoreCase: false)).ToArray();
+            var matches = catalog.Where(id => CaseFilter.Matches(filter, id)).ToArray();
             if (matches.Length == 0) throw new ArgumentException($"Filter '{filter}' matched no cases in {player}.");
             selected.UnionWith(matches);
         }
@@ -54,21 +62,21 @@ internal sealed record SuiteIndex(int Schema, string Type, string[] Cases, Guid?
     {
         Directory.CreateDirectory(directory);
         string path = Path.Combine(directory, FileName);
-        Program.Save(path, new SuiteIndex(1, "benchmark-suite", cases, experiment, arm, gate));
+        Program.Save(path, new SuiteIndex(FileFormat.Version, FileFormat.Suite, cases, experiment, arm, gate));
         return path;
     }
 
     internal static JsonDocument Open(string path)
     {
-        using var stream = File.OpenRead(path);
-        return Markdown.ForRun(path, () => JsonDocument.Parse(stream));
+        return Markdown.ForRun(path, () => RunArchive.Open(path));
     }
 
     internal static SuiteIndex? Read(JsonElement root, string path)
     {
-        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("type", out var type) || type.GetString() != "benchmark-suite") return null;
+        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("type", out var type) || type.GetString() != FileFormat.Suite) return null;
         var index = root.Deserialize<SuiteIndex>(Program.Json)!;
-        if (index.Schema != 1 || index.Cases.Length == 0 || index.Cases.Any(string.IsNullOrWhiteSpace) ||
+        FileFormat.Check(index.Type, index.Schema, FileFormat.Suite, path);
+        if (index.Cases.Length == 0 || index.Cases.Any(string.IsNullOrWhiteSpace) ||
             index.Cases.Distinct(StringComparer.Ordinal).Count() != index.Cases.Length ||
             (index.Experiment == null ? index.Arm != null || index.Gate != null :
                 index.Experiment == Guid.Empty || index.Arm is not ("baseline" or "candidate") ||
@@ -102,6 +110,7 @@ internal sealed record SuiteIndex(int Schema, string Type, string[] Cases, Guid?
 
     internal static IEnumerable<(string Path, JsonElement Root)> ReportRuns(string path)
     {
+        path = ReportPath(path);
         using var doc = Open(path);
         var index = Read(doc.RootElement, path);
         if (index == null)
@@ -111,12 +120,20 @@ internal sealed record SuiteIndex(int Schema, string Type, string[] Cases, Guid?
         }
         foreach (var (id, file) in index.Runs(path))
         {
-            using var child = Open(file);
+            string member = index.Experiment.HasValue ? file : ReportPath(file);
+            using var child = Open(member);
             var root = child.RootElement;
             var plan = root.TryGetProperty("pairing", out var p) ? p.Deserialize<Pairing>(Program.Json) : null;
             index.CheckMember(id, root.GetProperty("caseId").GetString(), plan, file);
-            yield return (file, root);
+            yield return (member, root);
         }
+    }
+
+    private static string ReportPath(string path)
+    {
+        if (Path.GetFileName(path) != "run.json") return path;
+        string auto = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, "auto.json");
+        return File.Exists(auto) ? auto : path;
     }
 
     internal static void RequireSameCases(IEnumerable<string> baseline, IEnumerable<string> candidate)

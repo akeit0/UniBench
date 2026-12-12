@@ -26,6 +26,23 @@ internal static class ProjectStage
         }
     }
 
+    // The staging tree contains regular files. Relative names keep the digest independent of the cache path.
+    internal static string Fingerprint(string project, CancellationToken cancel)
+    {
+        var files = InputDirectories(project).SelectMany(path => File.Exists(path) ? new[] { path } :
+            Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories)).Distinct(StringComparer.Ordinal)
+            .Select(path => Path.GetRelativePath(project, path).Replace('\\', '/')).Order(StringComparer.Ordinal);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (string path in files)
+        {
+            cancel.ThrowIfCancellationRequested();
+            hash.AppendData(Encoding.UTF8.GetBytes(path + "\0"));
+            using var stream = File.OpenRead(Path.Combine(project, path));
+            hash.AppendData(SHA256.HashData(stream));
+        }
+        return "sha256:" + Convert.ToHexStringLower(hash.GetHashAndReset());
+    }
+
     internal static string Create(string source, string scratch, string version, bool overridePin, CancellationToken cancel)
     {
         string project = Path.Combine(scratch, "Project");

@@ -6,42 +6,46 @@ using UniBench;
 
 namespace UniBenchSamples.Compare
 {
-    // Three ways to sum an array, compared against the plain loop. The UniBench source generator turns
-    // this class into six cases, one per method and Length:
-    //   unibench run --player PLAYER --filter "Sum.*"
-    // The suite summary then shows time and allocation per element, and each method's ratio to the
-    // baseline for the same Length. Linq allocates a delegate and an enumerator per call.
-    [BenchmarkGroup("Sum", Unit = "element", OperationsPerInvokeFrom = nameof(Length))]
-    public class SumBenchmarks
+    public static class SumBenchmarks
     {
-        [Params(1_000, 100_000)] public int Length;
-        private int[] values;
-
-        [GlobalSetup]
-        public void Setup()
+        [BenchmarkRegistration]
+        internal static void Configure(BenchmarkSuite suite)
         {
-            var random = new Random(17);
-            values = new int[Length];
-            for (int i = 0; i < values.Length; i++) values[i] = random.Next(-1000, 1000);
+            Register(suite, 1_000, 45_907L);
+            Register(suite, 100_000, -288_708L);
         }
 
-        [Benchmark(Baseline = true)]
-        public long ForLoop()
+        private static void Register(BenchmarkSuite suite, int length, long expected)
+        {
+            var validate = Expect.Equal(expected);
+            suite.Group("Sum", CaseParameters.Of(("Length", length)), unit: "element", inputId: "random-17/v1/length-" + length)
+                .Setup(() => Create(length))
+                .Baseline("ForLoop", ForLoop, validate, operationsPerInvoke: length)
+                .Add("Foreach", Foreach, validate, operationsPerInvoke: length)
+                .Add("Linq", Linq, validate, operationsPerInvoke: length);
+        }
+
+        private static int[] Create(int length)
+        {
+            var random = new Random(17);
+            var values = new int[length];
+            for (int i = 0; i < values.Length; i++) values[i] = random.Next(-1000, 1000);
+            return values;
+        }
+        private static long ForLoop(int[] values)
         {
             long sum = 0;
             for (int i = 0; i < values.Length; i++) sum += values[i];
             return sum;
         }
 
-        [Benchmark]
-        public long Foreach()
+        private static long Foreach(int[] values)
         {
             long sum = 0;
             foreach (int value in values) sum += value;
             return sum;
         }
 
-        [Benchmark]
-        public long Linq() => values.Sum(v => (long)v);
+        private static long Linq(int[] values) => values.Sum(v => (long)v);
     }
 }

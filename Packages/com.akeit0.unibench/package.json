@@ -1,19 +1,19 @@
 {
   "name": "com.akeit0.unibench",
   "displayName": "UniBench",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "unity": "6000.3",
-  "description": "Player-side probes for Unity benchmarks.",
+  "description": "Run benchmarks in Unity players and compare fresh launches with the UniBench CLI.",
   "license": "0BSD",
   "samples": [
     {
       "displayName": "Benchmark Assembly",
-      "description": "Place benchmark registration scripts next to Game.Benchmarks.asmdef to compile them into opted-in desktop players.",
+      "description": "Place benchmark registration scripts next to Game.Benchmarks.asmdef to compile them into opted-in desktop and iOS players.",
       "path": "Samples~/BenchmarkAssembly"
     },
     {
       "displayName": "Compare Implementations",
-      "description": "Compare three ways to sum an array with [Benchmark] and [Params] attributes. The source generator registers one case per method and length, and reports show ratios to the baseline.",
+      "description": "Compare for, foreach and LINQ on the same input. Check the sum and measure time per element in one player build.",
       "path": "Samples~/CompareImplementations"
     },
     {

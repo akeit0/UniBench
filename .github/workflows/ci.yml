@@ -44,6 +44,8 @@ jobs:
         run: python validation/pack.py
       - name: Comparison statistics and CI verdicts
         run: python validation/compare.py
+      - name: Pilot sizing and main collection
+        run: python validation/pilot.py
       - name: Startup protocol and failure evidence
         run: python validation/startup.py
       - name: Steady-state protocol and live paired comparison

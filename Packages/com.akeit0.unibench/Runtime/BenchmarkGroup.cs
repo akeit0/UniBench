@@ -12,11 +12,11 @@ namespace UniBench
     public sealed class GroupBuilder
     {
         private readonly GroupState group;
-        internal GroupBuilder(BenchmarkSuite suite, string name, string parameters, string unit) =>
-            group = new GroupState(suite, name, parameters, unit);
+        internal GroupBuilder(BenchmarkSuite suite, string name, string parameters, string unit, string inputId) =>
+            group = new GroupState(suite, name, parameters, unit, inputId);
 
         // One fixture per launch for each case, as BenchmarkDotNet creates one instance per process and runs
-        // [GlobalSetup] once. Follow with ResetEachBatch or Teardown as needed, then Baseline and Add.
+        // [GlobalSetup] once. Follow with ResetEachBatch, CleanupEachBatch or Teardown as needed, then Baseline and Add.
         public GroupBuilder<T> Setup<T>(Func<T> setup) => new GroupBuilder<T>(group, new Fixture<T>(setup, true));
 
         // A new fixture before every batch, including calibration, warmup and empty-harness batches.
@@ -30,18 +30,17 @@ namespace UniBench
 
         // Work without a result. Nothing is validated or compared with the baseline.
         public GroupBuilder Baseline(string method, Action work, int operationsPerInvoke = 1, string unit = null) =>
-            Add(method, Checks.Complete(work, group.Id(method)), null, operationsPerInvoke, unit, true);
+            Add(method, Checks.Complete(work, group.Id(method)), null, operationsPerInvoke, unit, true, work);
 
         public GroupBuilder Add(string method, Action work, int operationsPerInvoke = 1, string unit = null) =>
-            Add(method, Checks.Complete(work, group.Id(method)), null, operationsPerInvoke, unit, false);
+            Add(method, Checks.Complete(work, group.Id(method)), null, operationsPerInvoke, unit, false, work);
 
         private GroupBuilder Add<TResult>(string method, Func<TResult> work, Func<TResult, bool> validate,
-            int operationsPerInvoke, string unit, bool baseline)
+            int operationsPerInvoke, string unit, bool baseline, Delegate code = null)
         {
             if (work == null) throw new ArgumentNullException(nameof(work));
-            var benchmark = new Benchmark<object, TResult>(group.Info(method, baseline, operationsPerInvoke, unit), work);
-            if (validate != null) benchmark.SetValidator(validate);
-            group.Suite.Register(benchmark);
+            var benchmark = new Benchmark<object, TResult>(group.Info(method, baseline, operationsPerInvoke, unit), work, code);
+            group.Register(benchmark, validate);
             return this;
         }
     }
@@ -64,6 +63,13 @@ namespace UniBench
             return this;
         }
 
+        // Runs after every batch, outside the timed loop, like BenchmarkDotNet's [IterationCleanup].
+        public GroupBuilder<T> CleanupEachBatch(Action<T> cleanup)
+        {
+            fixture.SetCleanup(cleanup, "Group " + group.Name);
+            return this;
+        }
+
         // Releases the fixture after the last batch, or after every batch for SetupEachBatch.
         public GroupBuilder<T> Teardown(Action<T> teardown)
         {
@@ -78,18 +84,17 @@ namespace UniBench
             int operationsPerInvoke = 1, string unit = null) => Add(method, work, validate, operationsPerInvoke, unit, false);
 
         public GroupBuilder<T> Baseline(string method, Action<T> work, int operationsPerInvoke = 1, string unit = null) =>
-            Add(method, Checks.Complete(work, group.Id(method)), null, operationsPerInvoke, unit, true);
+            Add(method, Checks.Complete(work, group.Id(method)), null, operationsPerInvoke, unit, true, work);
 
         public GroupBuilder<T> Add(string method, Action<T> work, int operationsPerInvoke = 1, string unit = null) =>
-            Add(method, Checks.Complete(work, group.Id(method)), null, operationsPerInvoke, unit, false);
+            Add(method, Checks.Complete(work, group.Id(method)), null, operationsPerInvoke, unit, false, work);
 
         private GroupBuilder<T> Add<TResult>(string method, Func<T, TResult> work, Func<TResult, bool> validate,
-            int operationsPerInvoke, string unit, bool baseline)
+            int operationsPerInvoke, string unit, bool baseline, Delegate code = null)
         {
             if (work == null) throw new ArgumentNullException(nameof(work));
-            var benchmark = new Benchmark<T, TResult>(group.Info(method, baseline, operationsPerInvoke, unit), fixture, work);
-            if (validate != null) benchmark.SetValidator(validate);
-            group.Suite.Register(benchmark);
+            var benchmark = new Benchmark<T, TResult>(group.Info(method, baseline, operationsPerInvoke, unit), fixture, work, code);
+            group.Register(benchmark, validate);
             return this;
         }
     }
@@ -99,37 +104,45 @@ namespace UniBench
     {
         // The result must equal expected under the type's default equality comparer.
         public static Func<TResult, bool> Equal<TResult>(TResult expected) => Checks.Equal(expected);
+
+        public static Func<TResult, bool> Rule<TResult>(string id, Func<TResult, bool> predicate) =>
+            new ResultRule<TResult>("rule:" + Checks.Identity(id), predicate).Check;
     }
 
     internal sealed class GroupState
     {
-        internal readonly BenchmarkSuite Suite;
-        private readonly string name, parameters, unit;
+        private readonly BenchmarkSuite suite;
+        private readonly string name, parameters, unit, inputId;
         internal string Name => name;
         private bool hasBaseline;
 
-        internal GroupState(BenchmarkSuite suite, string name, string parameters, string unit)
+        internal GroupState(BenchmarkSuite suite, string name, string parameters, string unit, string inputId)
         {
-            Suite = suite;
+            this.suite = suite;
             this.name = name;
             this.parameters = parameters;
             this.unit = unit;
+            this.inputId = inputId;
         }
 
         internal string Id(string method) => name + "." + method + (parameters.Length == 0 ? "" : "(" + parameters + ")");
+
+        internal void Register<T, TResult>(Benchmark<T, TResult> benchmark, Func<TResult, bool> validate)
+        {
+            if (validate != null) benchmark.SetValidator(validate);
+            suite.Register(benchmark);
+            benchmark.LockFixture();
+            if (benchmark.Info.baseline) hasBaseline = true;
+        }
 
         internal CaseInfo Info(string method, bool baseline, int operationsPerInvoke, string methodUnit)
         {
             if (string.IsNullOrWhiteSpace(method)) throw new ArgumentException("Name the method of a group case.");
             Checks.Work(operationsPerInvoke, methodUnit ?? unit);
-            if (baseline)
-            {
-                if (hasBaseline) throw new InvalidOperationException($"Group {name} already has a baseline.");
-                hasBaseline = true;
-            }
+            if (baseline && hasBaseline) throw new InvalidOperationException($"Group {name} already has a baseline.");
             return new CaseInfo
             {
-                id = Id(method), parameters = parameters, unit = methodUnit ?? unit,
+                id = Id(method), parameters = parameters, unit = methodUnit ?? unit, inputId = inputId,
                 operationsPerInvocation = operationsPerInvoke, group = name, baseline = baseline
             };
         }

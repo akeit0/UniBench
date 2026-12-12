@@ -1,0 +1,13 @@
+fileFormatVersion: 2
+guid: 05f03b4c33ab40c89dbe8b90fc53177b
+PluginImporter:
+  serializedVersion: 3
+  defineConstraints:
+  - UNIBENCH
+  platformData:
+    Any:
+      enabled: 0
+      settings: {}
+    iOS:
+      enabled: 1
+      settings: {}

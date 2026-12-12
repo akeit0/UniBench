@@ -1,4 +1,4 @@
-#if UNIBENCH && (UNITY_STANDALONE_WIN || UNITY_STANDALONE_OSX)
+#if UNIBENCH && (UNITY_STANDALONE_WIN || UNITY_STANDALONE_OSX || UNITY_IOS)
 using System.Collections;
 using System.Threading;
 using System.Threading.Tasks;
@@ -17,11 +17,11 @@ internal static class FixtureCases
         public NativeArray<byte> NativeBuffer;
     }
 
-    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
-    private static void Register() => BenchmarkSuite.Configure += suite =>
+    [BenchmarkRegistration]
+    internal static void Configure(BenchmarkSuite suite)
     {
-        suite.Case("test/reset", operationsPerInvoke: 2)
-            .SetupEachBatch(() => new Fixture()).Measure(f => ++f.Count).Validate(n => n > 0);
+        suite.Case("test/reset", operationsPerInvoke: 2, inputId: "zero-counter/v1")
+            .SetupEachBatch(() => new Fixture()).Measure(f => ++f.Count).Validate("positive/v1", n => n > 0);
         suite.Case("test/launch-fixture")
             .Setup(CreateFixture)
             .ResetEachBatch(f =>
@@ -40,6 +40,10 @@ internal static class FixtureCases
             .Validate(n => n > 0);
         suite.Case("test/launch-fixture-invalid")
             .Setup(CreateFixture).Teardown(ReleaseFixture).Measure(f => ++f.Count).Expect(0);
+        // Case IDs must read the same on Mono, IL2CPP and CoreCLR. smoke.py checks the catalog text.
+        suite.Case("test/format", CaseParameters.Of(("f", 1f / 3), ("d", 1.0 / 3), ("big", 1e6), ("flag", true), ("tiny", 1e-5),
+                ("tie", 43305.8125f), ("maxF", float.MaxValue), ("maxD", double.MaxValue)))
+            .Measure(() => 1);
         suite.Case("test/slow")
             .Measure(() => { Thread.Sleep(15); return 42; }).Expect(42);
         suite.Case("test/allocations")
@@ -64,10 +68,17 @@ internal static class FixtureCases
         // Reload the first scene, then spend two frames in setup before warmup.
         suite.Frames("test/frames.scene", scope: FrameScope.Frame)
             .Scene(0)
-            .SimulatedDeltaTime(0.25f)
-            .Setup(SpendFrames)
+            .SimulatedDeltaTime(0.1f)
+            .SetupCoroutine(SpendFrames)
             .Validate(() => setupFrames == 3 && SceneManager.GetActiveScene().buildIndex == 0 &&
                 Mathf.Approximately(Time.deltaTime, 0.25f));
+        suite.Frames("test/frames.task-fault").SetupAsync(() => Task.FromException(
+            new System.InvalidOperationException("Frame setup task failed")));
+        suite.Frames("test/frames.final-log").Validate(() =>
+        {
+            Debug.LogException(new System.InvalidOperationException("Logged during final frame validation"));
+            return true;
+        });
         suite.Frames("test/frames.invalid").Validate(() => false);
         // Unity reports an exception thrown from Update through the same log path as LogException.
         suite.Frames("test/frames.throws")
@@ -76,29 +87,50 @@ internal static class FixtureCases
 
         // One case per completion type. A scene load completes by callback and is unloaded between operations.
         suite.Operation("test/op.scene")
-            .Run(() => SceneManager.LoadSceneAsync(0, LoadSceneMode.Additive))
-            .After(() => SceneManager.UnloadSceneAsync(SceneManager.GetSceneAt(SceneManager.sceneCount - 1)))
+            .Setup(() => Application.backgroundLoadingPriority = UnityEngine.ThreadPriority.Low)
+            .RunAsyncOperation(() => SceneManager.LoadSceneAsync(0, LoadSceneMode.Additive))
+            .AfterAsync(async () => await SceneManager.UnloadSceneAsync(SceneManager.GetSceneAt(SceneManager.sceneCount - 1)))
             .Validate(() => SceneManager.sceneCount == 2);
         suite.Operation("test/op.routine")
-            .Run(() => { routineSteps = 0; return ThreeFrames(); })
+            .RunCoroutine(() => { routineSteps = 0; return Nested(); })
             .Validate(() => routineSteps == 3);
         suite.Operation("test/op.awaitable")
-            .Run(TwoFramesAsync)
+            .RunAwaitable(TwoFramesAsync)
             .Validate(() => awaited);
-        suite.Operation("test/op.task", scope: OperationScope.First)
-            .Run(DelayAtLeast20Milliseconds)
-            .Validate(() => true);
         suite.Operation("test/op.throws")
-            .Run(() =>
+            .RunAsync(() =>
             {
                 Debug.LogException(new System.InvalidOperationException("Fixture operation exception"));
                 return Task.CompletedTask;
             })
             .Validate(() => true);
+        bool ready = false;
+        int started = 0, cleaned = 0;
+        suite.Operation("test/op.task", scope: OperationScope.First)
+            .SetupAsync(async () => { await Awaitable.NextFrameAsync(); ready = true; })
+            .RunAsync(async () =>
+            {
+                if (!ready || cleaned != started) throw new System.InvalidOperationException("Overlapping operation hooks");
+                started++;
+                await DelayAtLeast20Milliseconds();
+            })
+            .AfterAsync(async () => await CleanAsync());
+
+        async ValueTask CleanAsync()
+        {
+            await Awaitable.NextFrameAsync();
+            cleaned++;
+        }
+        suite.Operation("test/op.cleanup-canceled")
+            .RunAsync(() => Task.CompletedTask)
+            .AfterAsync(() => Task.FromCanceled(new System.Threading.CancellationToken(true)));
+        suite.Operation("test/op.final-log", scope: OperationScope.First)
+            .RunAsync(() => Task.CompletedTask)
+            .After(() => Debug.LogException(new System.InvalidOperationException("Logged during final operation cleanup")));
         suite.Operation("test/op.invalid")
-            .Run(() => Task.CompletedTask)
+            .RunAsync(() => Task.CompletedTask)
             .Validate(() => false);
-    };
+    }
 
     private static int routineSteps;
     private static bool awaited;
@@ -122,6 +154,8 @@ internal static class FixtureCases
         } while (clock.ElapsedMilliseconds < 20);
     }
 
+    private static IEnumerator Nested() { yield return ThreeFrames(); }
+
     private static IEnumerator ThreeFrames()
     {
         for (int i = 0; i < 3; i++)
@@ -143,6 +177,7 @@ internal static class FixtureCases
 
     private static IEnumerator SpendFrames()
     {
+        Time.captureDeltaTime = 0.25f;
         setupFrames = 1;
         yield return null;
         setupFrames++;

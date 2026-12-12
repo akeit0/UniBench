@@ -20,7 +20,7 @@ namespace UniBench
 
         private readonly FrameBenchmark benchmark;
         private readonly SteadyProfile profile;
-        private readonly SteadyResponse response;
+        private readonly FrameResponse response;
         private readonly Action finish;
         private readonly AsyncOperation loading;
         private readonly ExceptionWatch exceptions = new ExceptionWatch();
@@ -31,7 +31,7 @@ namespace UniBench
         private long frameStart, previousEnd;
         private int phases, fixedPhase = -1, warmed, frame, gcAtStart;
 
-        private FrameRunner(FrameBenchmark benchmark, SteadyProfile profile, SteadyResponse response, Action finish)
+        private FrameRunner(FrameBenchmark benchmark, SteadyProfile profile, FrameResponse response, Action finish)
         {
             this.benchmark = benchmark;
             this.profile = profile;
@@ -45,7 +45,6 @@ namespace UniBench
             if (!(benchmark.DeltaTime > 0)) Time.fixedDeltaTime = Time.captureDeltaTime;
             var data = response.frames;
             data.scope = benchmark.Info.scope;
-            data.simulatedDeltaTime = Time.captureDeltaTime;
             data.warmupFrames = profile.warmupFrames;
             if (benchmark.SceneIndex >= 0) loading = SceneManager.LoadSceneAsync(benchmark.SceneIndex, LoadSceneMode.Single);
             else if (!string.IsNullOrEmpty(benchmark.SceneName)) loading = SceneManager.LoadSceneAsync(benchmark.SceneName, LoadSceneMode.Single);
@@ -54,7 +53,7 @@ namespace UniBench
             Install();
         }
 
-        internal static void Start(FrameBenchmark benchmark, SteadyProfile profile, SteadyResponse response, Action finish) =>
+        internal static void Start(FrameBenchmark benchmark, SteadyProfile profile, FrameResponse response, Action finish) =>
             new FrameRunner(benchmark, profile, response, finish);
 
         private void Install()
@@ -108,8 +107,27 @@ namespace UniBench
             PlayerLoop.SetPlayerLoop(loop);
         }
 
+        private bool deltaChangedAtStart, settingsChangedAtStart;
+
+        private void StartMeasuring()
+        {
+            float delta = Time.captureDeltaTime;
+            if (!(delta > 0) || float.IsInfinity(delta)) throw new InvalidOperationException("Frame measurement requires a finite, positive captured frame duration.");
+            response.frames.simulatedDeltaTime = delta;
+            state = State.Measuring;
+        }
+
         private void BeginFrame()
         {
+#if UNITY_IOS && !UNITY_EDITOR
+            if (state == State.Measuring && frame == 0) response.thermalStateBefore = SteadyRunner.ReadThermalState();
+#endif
+            if (state == State.Measuring)
+            {
+                if (frame == 0) SteadyRunner.CaptureSettings(response);
+                settingsChangedAtStart = !SteadyRunner.SettingsMatch(response);
+            }
+            deltaChangedAtStart = state == State.Measuring && response.frames.simulatedDeltaTime != Time.captureDeltaTime;
             Array.Clear(elapsed, 0, phases);
             Array.Clear(runs, 0, phases);
             gcAtStart = GC.CollectionCount(0);
@@ -122,8 +140,7 @@ namespace UniBench
             if (state == State.Done) return;
             try
             {
-                if (exceptions.Failure is string failure)
-                    throw new InvalidOperationException($"An exception was logged during {benchmark.Info.id}: {failure}");
+                exceptions.Check(benchmark.Info.id);
                 Advance(frameEnd);
                 previousEnd = frameEnd;
             }
@@ -143,18 +160,23 @@ namespace UniBench
                 case State.Loading:
                     data.setupFrames++;
                     if (loading != null && !loading.isDone) return;
-                    setup = benchmark.Setup?.Invoke();
+                    setup = benchmark.Setup == null ? null : Steps.PerFrame(benchmark.Setup());
                     state = State.Setup;
                     return;
                 case State.Setup:
                     data.setupFrames++;
                     if (setup != null && setup.MoveNext()) return;
-                    state = profile.warmupFrames > 0 ? State.Warmup : State.Measuring;
+                    if (profile.warmupFrames > 0) state = State.Warmup;
+                    else StartMeasuring();
                     return;
                 case State.Warmup:
-                    if (++warmed >= profile.warmupFrames) state = State.Measuring;
+                    if (++warmed >= profile.warmupFrames) StartMeasuring();
                     return;
                 case State.Measuring:
+                    if (settingsChangedAtStart || !SteadyRunner.SettingsMatch(response))
+                        throw new InvalidOperationException("Profiler or job worker settings changed during measurement.");
+                    if (deltaChangedAtStart || data.simulatedDeltaTime != Time.captureDeltaTime)
+                        throw new InvalidOperationException("Captured frame duration changed during measurement.");
                     data.frameTicks[frame] = frameEnd - frameStart;
                     // Engine work outside the top-level phases, such as presenting, falls in this gap.
                     data.betweenFrameTicks[frame] = previousEnd == 0 ? 0 : frameStart - previousEnd;
@@ -162,7 +184,11 @@ namespace UniBench
                     data.fixedSteps[frame] = fixedPhase < 0 ? 0 : runs[fixedPhase];
                     Array.Copy(elapsed, 0, data.phaseTicks, frame * phases, phases);
                     if (++frame < profile.frames) return;
+#if UNITY_IOS && !UNITY_EDITOR
+                    response.thermalStateAfter = SteadyRunner.ReadThermalState();
+#endif
                     if (benchmark.Validate?.Invoke() == false) throw new InvalidOperationException("Result validation failed for " + benchmark.Info.id);
+                    exceptions.Check(benchmark.Info.id);
                     Complete();
                     return;
             }

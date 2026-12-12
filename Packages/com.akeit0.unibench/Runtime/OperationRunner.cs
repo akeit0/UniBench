@@ -71,15 +71,14 @@ namespace UniBench
             internal override void Observe() => task.GetAwaiter().GetResult();
         }
 
-        // Advances once when started and once per frame after that, like a coroutine. Whatever it
-        // yields waits one frame.
+        // Polls the coroutine and its yielded waits at frame boundaries.
         private sealed class RoutinePending : PendingOperation
         {
             private readonly IEnumerator routine;
 
             internal RoutinePending(IEnumerator operation)
             {
-                routine = operation ?? throw new InvalidOperationException("The operation returned no IEnumerator.");
+                routine = Steps.PerFrame(operation);
                 Poll();
             }
 
@@ -101,7 +100,7 @@ namespace UniBench
 
         private readonly OperationBenchmark benchmark;
         private readonly SteadyProfile profile;
-        private readonly SteadyResponse response;
+        private readonly OperationResponse response;
         private readonly Action finish;
         private State state = State.Setup;
         private readonly ExceptionWatch exceptions = new ExceptionWatch();
@@ -110,7 +109,7 @@ namespace UniBench
         private long started;
         private int index, frames, gcAtStart;
 
-        private OperationRunner(OperationBenchmark benchmark, SteadyProfile profile, SteadyResponse response, Action finish)
+        private OperationRunner(OperationBenchmark benchmark, SteadyProfile profile, OperationResponse response, Action finish)
         {
             if (benchmark.Info.scope == "Warm" && profile.operations < 2)
                 throw new ArgumentException("A Warm operation case needs at least two operations per launch.");
@@ -122,11 +121,10 @@ namespace UniBench
             Application.targetFrameRate = -1;
             var data = response.operations;
             data.scope = benchmark.Info.scope;
-            data.loadingPriority = Application.backgroundLoadingPriority.ToString();
             data.ticks = new long[profile.operations];
             data.frames = new int[profile.operations];
             data.gen0Collections = new int[profile.operations];
-            step = benchmark.Setup?.Invoke();
+            step = benchmark.Setup == null ? null : Steps.PerFrame(benchmark.Setup());
 
             var loop = PlayerLoop.GetCurrentPlayerLoop();
             var top = (PlayerLoopSystem[])loop.subSystemList.Clone();
@@ -140,7 +138,7 @@ namespace UniBench
             PlayerLoop.SetPlayerLoop(loop);
         }
 
-        internal static void Start(OperationBenchmark benchmark, SteadyProfile profile, SteadyResponse response, Action finish) =>
+        internal static void Start(OperationBenchmark benchmark, SteadyProfile profile, OperationResponse response, Action finish) =>
             new OperationRunner(benchmark, profile, response, finish);
 
         private void EndFrame()
@@ -148,8 +146,7 @@ namespace UniBench
             if (state == State.Done) return;
             try
             {
-                if (exceptions.Failure is string failure)
-                    throw new InvalidOperationException($"An exception was logged during {benchmark.Info.id}: {failure}");
+                exceptions.Check(benchmark.Info.id);
                 Advance();
             }
             catch (Exception error)
@@ -172,12 +169,14 @@ namespace UniBench
                     return;
                 case State.Running:
                     // Frame boundaries crossed between the start and the observed completion.
+                    SteadyRunner.CheckSettings(response);
                     frames++;
                     pending.Poll();
                     if (pending.Done) Record();
                     return;
                 case State.After:
                     if (step != null && step.MoveNext()) return;
+                    exceptions.Check(benchmark.Info.id);
                     if (++index < profile.operations)
                     {
                         StartOperation();
@@ -197,6 +196,15 @@ namespace UniBench
 
         private void StartOperation()
         {
+#if UNITY_IOS && !UNITY_EDITOR
+            if (index == 0) response.thermalStateBefore = SteadyRunner.ReadThermalState();
+#endif
+            if (index == 0) SteadyRunner.CaptureSettings(response);
+            else SteadyRunner.CheckSettings(response);
+            var priority = Application.backgroundLoadingPriority.ToString();
+            if (index == 0) response.operations.loadingPriority = priority;
+            else if (response.operations.loadingPriority != priority)
+                throw new InvalidOperationException("Background loading priority changed between operations.");
             frames = 0;
             gcAtStart = GC.CollectionCount(0);
             started = Stopwatch.GetTimestamp();
@@ -212,12 +220,18 @@ namespace UniBench
         {
             var data = response.operations;
             pending.Observe();
+            SteadyRunner.CheckSettings(response);
+            if (Application.backgroundLoadingPriority.ToString() != data.loadingPriority)
+                throw new InvalidOperationException("Background loading priority changed during the operation.");
             data.ticks[index] = pending.End - started;
             data.frames[index] = frames;
             data.gen0Collections[index] = GC.CollectionCount(0) - gcAtStart;
+#if UNITY_IOS && !UNITY_EDITOR
+            if (index + 1 == profile.operations) response.thermalStateAfter = SteadyRunner.ReadThermalState();
+#endif
             if (benchmark.Validate?.Invoke() == false)
                 throw new InvalidOperationException($"Result validation failed for {benchmark.Info.id} after operation {index + 1}");
-            step = benchmark.After?.Invoke();
+            step = benchmark.After == null ? null : Steps.PerFrame(benchmark.After());
             state = State.After;
         }
     }

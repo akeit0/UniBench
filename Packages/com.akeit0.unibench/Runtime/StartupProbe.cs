@@ -11,15 +11,8 @@ using UnityEngine.Scripting;
 
 namespace UniBench
 {
-    public static class StartupProbe
+    internal static class StartupProbe
     {
-        [Serializable]
-        private sealed class Marker : PlayerMetadata
-        {
-            public int protocol = 1;
-            public string token;
-        }
-
         internal static void DescribePlayer(PlayerMetadata data)
         {
             data.backend = Backend;
@@ -42,7 +35,24 @@ namespace UniBench
             var path = Path.Combine(Application.streamingAssetsPath, "com.akeit0.unibench/build-settings.json");
             if (File.Exists(path))
                 JsonUtility.FromJsonOverwrite(File.ReadAllText(path), data.buildSettings);
+#if !UNITY_EDITOR
+            var source = Path.Combine(Application.streamingAssetsPath, "com.akeit0.unibench/provenance.json");
+            if (File.Exists(source)) JsonUtility.FromJsonOverwrite(File.ReadAllText(source), data.provenance);
+#endif
             data.buildSettings.burstSafetyChecks = "not-applicable";
+#if UNITY_EDITOR || !(UNITY_6000_6_OR_NEWER || UNITY_7000_0_OR_NEWER)
+            data.buildSettings.managedCodeVariant = "not-applicable";
+#endif
+#if UNITY_EDITOR
+            // The Editor runs its scripts on its own runtime, whatever backend the build target uses, and has no
+            // build or player build settings.
+            data.backend = Type.GetType("Mono.Runtime") != null ? "mono" : "coreclr";
+            data.buildGuid = "editor";
+            data.buildSettings.il2cppCompilerConfiguration = "not-applicable";
+            data.buildSettings.il2cppCodeGeneration = "not-applicable";
+            data.buildSettings.managedStrippingLevel = "not-applicable";
+            data.buildSettings.incrementalGc = UnityEngine.Scripting.GarbageCollector.isIncremental ? "enabled" : "disabled";
+#endif
 #if UNITY_6000_6_OR_NEWER || UNITY_7000_0_OR_NEWER || UNIBENCH_BURST
             if (data.burst == "enabled")
                 data.buildSettings.burstSafetyChecks = BurstSafetyProbe.Read() switch
@@ -69,7 +79,7 @@ namespace UniBench
                     // Timestamp receipt of this small marker before collecting metadata.
                     byte[] ready = Encoding.UTF8.GetBytes(token);
                     socket.Send(ready, ready.Length);
-                    var marker = new Marker { token = token };
+                    var marker = new StartupMarker { protocol = StartupMarker.Version, token = token };
                     DescribePlayer(marker);
                     byte[] metadata = Encoding.UTF8.GetBytes(JsonUtility.ToJson(marker));
                     socket.Send(metadata, metadata.Length);

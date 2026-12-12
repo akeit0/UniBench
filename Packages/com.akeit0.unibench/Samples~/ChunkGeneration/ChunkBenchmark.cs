@@ -10,13 +10,8 @@ namespace UniBenchSamples
         private const int Cells = 256;
         private const uint Seed = 17;
 
-        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
-        private static void Register()
-        {
-            if (BenchmarkSuite.IsRequested) BenchmarkSuite.Configure += Configure;
-        }
-
-        private static void Configure(BenchmarkSuite suite) =>
+        [BenchmarkRegistration]
+        internal static void Configure(BenchmarkSuite suite) =>
             suite.Case("chunks.generate/v1", parameters: CaseParameters.Of(("cells", Cells), ("seed", Seed)), unit: "chunk")
                 .SetupEachBatch(() => new byte[Cells])
                 .Measure(Generate)

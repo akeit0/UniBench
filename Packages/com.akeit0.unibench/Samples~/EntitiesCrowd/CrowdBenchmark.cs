@@ -33,18 +33,16 @@ namespace UniBenchSamples.Entities
         private const int Count = 10000;
         private const float DeltaTime = 0.25f;
 
-        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
-        private static void Register()
+        [BenchmarkRegistration]
+        internal static void Configure(BenchmarkSuite suite)
         {
-            if (BenchmarkSuite.IsRequested) BenchmarkSuite.Configure += Configure;
-        }
-
-        private static void Configure(BenchmarkSuite suite) =>
+            BenchmarkWorld crowd = null;
             suite.Case("entities.crowd.move/v1", parameters: "entities=10000,dt=0.25", unit: "tick")
-                .Setup(Create)
+                .Setup(() => crowd = Create())
                 .Teardown(world => world.Dispose())
-                .Measure(world => world.Tick())
-                .Validate(Moved);
+                .Measure(world => world.Tick().Ticks)
+                .Validate(ticks => Moved(crowd, ticks));
+        }
 
         private static BenchmarkWorld Create()
         {
@@ -62,13 +60,13 @@ namespace UniBenchSamples.Entities
         }
 
         // Velocities and the time step are exact binary fractions, so every tick is exact in float arithmetic.
-        private static bool Moved(BenchmarkWorld world)
+        private static bool Moved(BenchmarkWorld world, long ticks)
         {
-            float travelled = world.Ticks * DeltaTime;
+            float travelled = ticks * DeltaTime;
             var query = world.EntityManager.CreateEntityQuery(typeof(Position), typeof(Velocity));
             var positions = query.ToComponentDataArray<Position>(Unity.Collections.Allocator.Temp);
             var velocities = query.ToComponentDataArray<Velocity>(Unity.Collections.Allocator.Temp);
-            bool valid = positions.Length == Count;
+            bool valid = ticks > 0 && positions.Length == Count;
             for (int i = 0; valid && i < positions.Length; i++)
             {
                 float3 start = positions[i].Value - velocities[i].Value * travelled;

@@ -1,30 +1,63 @@
 using System.Globalization;
 using System.Numerics;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace UniBench.Cli;
 
-// Method "sign" is the distribution-free sign interval for the median ratio. "wilcoxon" is the
-// Hodges–Lehmann interval from the Wilcoxon signed-rank test, which assumes symmetric log ratios and
-// is narrower for the same blocks.
-internal sealed record Gate(decimal ThresholdPercent, decimal Confidence, int FamilySize, string AllowChange, string Method)
+internal sealed record Gate(decimal ThresholdPercent, decimal Confidence, int FamilySize, string AllowChange)
 {
-    internal const int MaxWilcoxonBlocks = 2000;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CheckMeasurementQuality { get; init; }
+
+    // Exact one-sided error budget after adjusting for the number of cases.
+    internal (BigInteger Numerator, BigInteger Denominator) TailBudget()
+    {
+        int[] bits = decimal.GetBits(1 - Confidence);
+        BigInteger numerator = (uint)bits[0] + ((BigInteger)(uint)bits[1] << 32) + ((BigInteger)(uint)bits[2] << 64);
+        BigInteger scale = BigInteger.Pow(10, (bits[3] >> 16) & 0xff);
+        return (numerator, 2 * scale * FamilySize);
+    }
+
+    internal int MinimumBlocksForInterval()
+    {
+        var (numerator, denominator) = TailBudget();
+        // Counts for 2m-1 and 2m are equal. One extreme schedule is the smallest tail.
+        for (int n = 1; ; n += 2)
+            if (PairedStatistics.OrderCount(n) * numerator >= denominator) return n;
+    }
 
     internal void Validate()
     {
-        if (Method is not ("sign" or "wilcoxon"))
-            throw new ArgumentException("Interval method must be sign or wilcoxon.");
         if (ThresholdPercent < 0 || Confidence is <= 0 or >= 1 || FamilySize is < 1 or > 10000)
             throw new ArgumentException("Use a nonnegative slowdown percentage, confidence between 0 and 1, and family size 1–10000.");
         foreach (var name in AllowChange.Split(',', StringSplitOptions.RemoveEmptyEntries))
             if (name is not ("backend" or "burst" or "unity" or "il2cppCompilerConfiguration" or "il2cppCodeGeneration"
-                or "managedStrippingLevel" or "incrementalGc" or "burstSafetyChecks"))
+                or "managedCodeVariant" or "managedStrippingLevel" or "incrementalGc" or "burstSafetyChecks"))
                 throw new ArgumentException("Unknown comparison condition for --allow-change: " + name);
     }
 }
 
-internal sealed record Pairing(Guid Experiment, string Arm, int Seed, string Order, Gate Gate, Guid? Suite = null, int? SuiteCaseCount = null);
+internal sealed record Pairing(Guid Experiment, string Arm, int Seed, string Order, Gate Gate, Guid? Suite = null, int? SuiteCaseCount = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? BaselineRevision = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CandidateRevision = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CasePair? Cases = null)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Preliminary { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool StopAtUndecidableInterval { get; init; }
+}
+
+internal sealed record CasePair(string Baseline, string Candidate)
+{
+    internal void Validate()
+    {
+        if (string.IsNullOrWhiteSpace(Baseline) || string.IsNullOrWhiteSpace(Candidate) || Baseline == Candidate)
+            throw new ArgumentException("Supply two distinct, nonempty benchmark case IDs.");
+    }
+}
+
 internal sealed record Counts(int Planned, int Attempted, int Failed)
 {
     public double? FailureRate => Attempted == 0 ? null : (double)Failed / Attempted;
@@ -34,21 +67,62 @@ internal sealed record Counts(int Planned, int Attempted, int Failed)
 internal sealed record Evidence(string Path, Counts Counts, Pairing? Pairing, int?[] Sequence,
     Dictionary<string, string> Conditions, string Unit, double[] Values, string[] Warnings)
 {
-    internal static Evidence Read(string path, JsonElement root)
+    private HashSet<string>? LaunchTokens { get; init; }
+
+    internal static void CheckLaunchToken(string token, HashSet<string>? tokens)
+    {
+        if (token is not { Length: 32 } || !Guid.TryParseExact(token, "N", out var id) || id == Guid.Empty)
+            throw new InvalidDataException("Invalid launch token.");
+        if (tokens != null && !tokens.Add(token))
+            throw new InvalidDataException("Duplicate launch token.");
+    }
+
+    internal string? PairedQualityIssue { get; init; }
+    internal bool Preliminary { get; private init; }
+
+    internal void RequireDistinctLaunches(Evidence other)
+    {
+        if (LaunchTokens != null && other.LaunchTokens != null && LaunchTokens.Overlaps(other.LaunchTokens))
+            throw new InvalidDataException("Duplicate launch token across paired arms.");
+    }
+
+    internal CliIdentity? Collector { get; init; }
+    internal BuildSource? Provenance { get; init; }
+    internal bool HarnessDominated { get; init; }
+    internal bool UnstableWarmup { get; init; }
+    internal bool MissedBatchTarget { get; init; }
+    internal string? PilotQualityIssue => HarnessDominated ? "The empty harness accounts for at least 80% of the timing."
+        : MissedBatchTarget ? "Calibration did not reach the requested batch duration."
+        : Conditions.GetValueOrDefault("kind") == "batch" && WithinLaunchHalfChangePercent == null ? BatchQuality.InsufficientBatches : null;
+    internal string? TimingQualityIssue => PilotQualityIssue ?? (UnstableWarmup ? "Warmup reached its limit without stabilizing." : null);
+    internal double? WithinLaunchMadPercent { get; init; }
+    internal double? WithinLaunchHalfChangePercent { get; init; }
+
+    internal static Dictionary<string, string> LaunchTiming(int timeout, int cooldown) => new()
+    {
+        ["timeoutSeconds"] = timeout.ToString(CultureInfo.InvariantCulture),
+        ["cooldownMs"] = cooldown.ToString(CultureInfo.InvariantCulture)
+    };
+
+    internal static Evidence Read(string path, JsonElement root, bool measureSpread = false)
     {
         path = System.IO.Path.GetFullPath(path);
         string metric;
         try { metric = Markdown.Metric(root); }
         catch (InvalidDataException e) { throw new InvalidDataException($"{path}: {e.Message}"); }
-        if (!root.TryGetProperty("schema", out var schema) || !schema.TryGetInt32(out int version) ||
-            !(version == Run.CurrentSchema && metric == Program.StartupMetric || version == SteadyRun.CurrentSchema && Steady.IsMetric(metric)))
-            throw new InvalidDataException($"Unsupported evidence schema or metric: {path}. This CLI reads startup schema {Run.CurrentSchema} and steady-state schema {SteadyRun.CurrentSchema}.");
+        var (type, version) = FileFormat.Header(root);
+        FileFormat.Check(type, version, metric == Program.StartupMetric ? FileFormat.StartupRun : FileFormat.SteadyRun, path);
+        if (metric != Program.StartupMetric && !Steady.IsMetric(metric))
+            throw new InvalidDataException($"Unsupported evidence metric {metric}: {path}.");
         Dictionary<string, string> conditions = new(StringComparer.Ordinal);
         List<string> warnings = [];
+        bool preliminary = SavedReports.IsPreliminary(root);
+        if (preliminary) warnings.Add("Preliminary measurements for sizing the main run.");
         conditions.Add("metric", metric);
-        void Metadata(PlayerInfo player, string os, string arch, bool headless, int timeout, int cooldown)
+        void Metadata(PlayerInfo player, string os, string arch, bool headless, int timeout, int cooldown, string affinity)
         {
-            conditions.Add("cooldownMs", cooldown.ToString(CultureInfo.InvariantCulture));
+            foreach (var timing in LaunchTiming(timeout, cooldown)) conditions.Add(timing.Key, timing.Value);
+            conditions.Add("affinity", affinity);
             conditions.Add("backend", player.Backend);
             conditions.Add("unity", player.Unity);
             conditions.Add("buildGuid", player.BuildGuid);
@@ -60,6 +134,7 @@ internal sealed record Evidence(string Path, Counts Counts, Pairing? Pairing, in
             var settings = player.BuildSettings;
             conditions.Add("il2cppCompilerConfiguration", settings.Il2cppCompilerConfiguration);
             conditions.Add("il2cppCodeGeneration", settings.Il2cppCodeGeneration);
+            conditions.Add("managedCodeVariant", settings.ManagedCodeVariant);
             conditions.Add("managedStrippingLevel", settings.ManagedStrippingLevel);
             conditions.Add("incrementalGc", settings.IncrementalGc);
             conditions.Add("burstSafetyChecks", settings.BurstSafetyChecks);
@@ -68,142 +143,157 @@ internal sealed record Evidence(string Path, Counts Counts, Pairing? Pairing, in
             conditions.Add("hostOs", os);
             conditions.Add("hostArchitecture", arch);
             conditions.Add("headless", headless.ToString());
-            conditions.Add("timeoutSeconds", timeout.ToString(CultureInfo.InvariantCulture));
         }
+        var tokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (metric == Program.StartupMetric)
         {
             var run = root.Deserialize<Run>(Program.Json)!;
             var counts = new Counts(run.Launches, run.Trials.Count, run.Trials.Count(t => t.Error != null || t.ExitCode != 0));
-            var values = counts.Complete ? Program.StartupObservations(run) : [];
-            if (counts.Complete) Metadata(run.Trials[0].Player!, run.HostOs, run.HostArchitecture, run.Headless, run.TimeoutSeconds, run.CooldownMs);
-            return new(path, counts, run.Pairing, run.Trials.Select(t => t.Sequence).ToArray(), conditions, "ms", values, warnings.ToArray());
+            var values = counts.Failed == 0 && counts.Attempted > 0 && counts.Attempted <= counts.Planned && (counts.Complete || run.Pairing != null)
+                ? Program.StartupObservations(run with { Launches = counts.Attempted }, tokens) : [];
+            if (values.Length > 0) Metadata(run.Trials[0].Player!, run.HostOs, run.HostArchitecture, run.Headless, run.TimeoutSeconds, run.CooldownMs, run.Affinity);
+            return new(path, counts, run.Pairing, run.Trials.Select(t => t.Sequence).ToArray(), conditions, "ms", values, warnings.ToArray())
+                { Preliminary = preliminary, LaunchTokens = tokens, Collector = run.Collector, Provenance = run.Trials.FirstOrDefault(t => t.Player != null)?.Player?.Provenance };
         }
         var steady = root.Deserialize<SteadyRun>(Program.Json)!;
         conditions.Add("case", steady.CaseId);
+        if (steady.EditorBuildTarget != null) conditions.Add("editorBuildTarget", steady.EditorBuildTarget);
+        if (steady.DeviceModel != null) conditions.Add("deviceModel", steady.DeviceModel);
         var totals = new Counts(steady.Launches, steady.Trials.Count, steady.Trials.Count(t => t.Error != null || t.ExitCode != 0));
-        var launches = totals.Complete ? Steady.Observations(steady).ToArray() : [];
+        var launches = totals.Failed == 0 && totals.Attempted > 0 && totals.Attempted <= totals.Planned && (totals.Complete || steady.Pairing != null)
+            ? Steady.Observations(steady with { Launches = totals.Attempted }, tokens).ToArray() : [];
         string unit = "";
-        if (totals.Complete)
+        if (launches.Length > 0)
         {
             var first = launches[0];
             conditions["metric"] = Steady.MetricFor(first.Case.kind);
-            Metadata(first.Player, steady.HostOs, steady.HostArchitecture, steady.Headless, steady.TimeoutSeconds, steady.CooldownMs);
+            Metadata(first.Player, steady.HostOs, steady.HostArchitecture, steady.Headless, steady.TimeoutSeconds, steady.CooldownMs, steady.Affinity);
             conditions.Add("parameters", first.Case.parameters);
+            if (first.Case.inputId.Length > 0) conditions.Add("inputId", first.Case.inputId);
+            if (first.Case.validationRule.Length > 0) conditions.Add("validationRule", first.Case.validationRule);
             conditions.Add("unit", first.Case.unit);
             conditions.Add("operationsPerInvocation", first.Case.operationsPerInvocation.ToString(CultureInfo.InvariantCulture));
             conditions.Add("kind", first.Case.kind);
             conditions.Add("scope", first.Case.scope);
             if (first.Case.kind == "batch")
                 conditions.Add("fixtureMode", first.Case.fixtureMode);
-            if (first.Case.kind == "operations")
+            if (first.Case.kind == "operation")
             {
-                conditions.Add("completion", steady.Trials[0].Data!.operations.completion);
-                conditions.Add("loadingPriority", steady.Trials[0].Data!.operations.loadingPriority);
+                conditions.Add("completion", ((OperationResponse)steady.Trials[0].Data!).operations.completion);
+                conditions.Add("loadingPriority", ((OperationResponse)steady.Trials[0].Data!).operations.loadingPriority);
             }
-            if (first.Case.kind == "frames")
-                conditions.Add("simulatedDeltaTime", steady.Trials[0].Data!.frames.simulatedDeltaTime.ToString("R", CultureInfo.InvariantCulture));
-            // Only the profile fields this kind of case uses. An unused setting cannot change the measurement.
-            string[] used = first.Case.kind switch
+            if (first.Case.kind == "frame")
             {
-                "frames" => ["warmupFrames", "frames"],
-                "operations" => ["operations"],
-                _ => ["targetMs", "warmupBatches", "warmupMs", "measuredBatches"]
-            };
-            foreach (var field in JsonSerializer.SerializeToElement(steady.Profile, Program.Json).EnumerateObject())
-                if (used.Contains(field.Name)) conditions.Add(field.Name, field.Value.GetRawText());
-            var environment = steady.Trials.Select(t => (t.Data!.profilerEnabled, t.Data.jobWorkers)).Distinct().ToArray();
-            if (environment.Length != 1) throw new InvalidDataException("Profiler or job worker settings changed within " + path);
-            conditions.Add("profilerEnabled", environment[0].profilerEnabled.ToString());
-            if (environment[0].profilerEnabled) warnings.Add("Profiler enabled during collection.");
-            conditions.Add("jobWorkers", environment[0].jobWorkers.ToString(CultureInfo.InvariantCulture));
+                var frames = ((FrameResponse)steady.Trials[0].Data!).frames;
+                conditions.Add("simulatedDeltaTime", frames.simulatedDeltaTime.ToString("R", CultureInfo.InvariantCulture));
+                conditions.Add("framePhases", JsonSerializer.Serialize(frames.phases));
+            }
+            foreach (var (name, value) in ProfileOptions.MeasuredFields(steady.Profile, first.Case.kind))
+                conditions.Add(name, value.ToString(CultureInfo.InvariantCulture));
+            var settings = steady.Trials[0].Data!;
+            conditions.Add("profilerEnabled", settings.profilerEnabled.ToString());
+            if (settings.profilerEnabled) warnings.Add("Profiler enabled during collection.");
+            conditions.Add("jobWorkers", settings.jobWorkers.ToString(CultureInfo.InvariantCulture));
             unit = "ns/" + first.Case.unit;
         }
+        var quality = new BatchQuality(steady.Launches);
+        if (steady.Pairing != null && launches.Length > 0)
+            foreach (var launch in launches)
+                if (steady.Trials[launch.Index - 1].Data is BatchResponse batch)
+                    quality.Add(batch, launch.Values, launch.Median);
+        string? qualityIssue = quality.Issue();
+        if (qualityIssue != null) warnings.Add(qualityIssue);
         warnings.AddRange(launches.Where(l => l.Flags.Length > 0).Select(l => $"Launch {l.Index}:{l.Flags}"));
         return new(path, totals, steady.Pairing, steady.Trials.Select(t => t.Sequence).ToArray(), conditions, unit,
-            launches.Select(l => l.Median).ToArray(), warnings.ToArray());
+            launches.Select(l => l.Median).ToArray(), warnings.ToArray())
+        {
+            Preliminary = preliminary,
+            LaunchTokens = tokens,
+            Collector = steady.Collector,
+            Provenance = launches.FirstOrDefault()?.Player.Provenance,
+            HarnessDominated = measureSpread &&
+                launches.Length > 0 && launches.All(l => l.EmptyHarnessShare.HasValue) &&
+                Steady.Median(launches.Select(l => l.EmptyHarnessShare!.Value).ToArray()) >= 0.8,
+            PairedQualityIssue = qualityIssue,
+            MissedBatchTarget = steady.Trials.Any(t => t.Data is BatchResponse { targetReached: false }),
+            UnstableWarmup = steady.Trials.Any(t => t.Data is BatchResponse { unstable: true }),
+            WithinLaunchMadPercent = measureSpread && launches.Length > 0 && launches.All(l => l.Values.Length > 1 && l.Median > 0)
+                ? Steady.Median(launches.Select(l => Statistics.RelativeMad(l.Values)).ToArray()) : null,
+            WithinLaunchHalfChangePercent = measureSpread ? TypicalHalfChange(launches) : null
+        };
+    }
+
+    // Test whether a launch median is stable across the measurement window. Each half needs two samples.
+    private static double? TypicalHalfChange(Steady.Observation[] launches)
+    {
+        if (launches.Length == 0) return null;
+        List<double> changes = [];
+        foreach (var launch in launches)
+        {
+            var values = launch.Values;
+            int half = values.Length / 2;
+            if (half < 2) return null;
+            double first = Steady.Median(values[..half]);
+            if (first <= 0) return null;
+            changes.Add(100 * Math.Abs(Steady.Median(values[^half..]) / first - 1));
+        }
+        return Statistics.Quantile(changes, 0.5);
     }
 }
 
-internal sealed record RatioInterval(double Lower, double Upper, int LowerRank, double Coverage, string Method = "sign");
+internal sealed record RatioInterval(double Lower, double Upper, int LowerRank, double Coverage)
+{
+    public string Method => "balanced-order-sign";
+}
 
 internal static class PairedStatistics
 {
-    // Two-sided sign interval. Exclude as many observations at each end as the exact
-    // Binomial(n, 1/2) tail budget permits. Integer arithmetic also handles n > 1024.
     internal static RatioInterval? Interval(double[] sortedRatios, Gate gate)
     {
-        int n = sortedRatios.Length;
-        int[] bits = decimal.GetBits(1 - gate.Confidence);
-        BigInteger numerator = (uint)bits[0] + ((BigInteger)(uint)bits[1] << 32) + ((BigInteger)(uint)bits[2] << 64);
-        BigInteger scale = BigInteger.Pow(10, (bits[3] >> 16) & 0xff);
-        BigInteger limit = ((BigInteger.One << n) * numerator) / (2 * scale * gate.FamilySize);
-        BigInteger mass = 1, tail = 0;
-        int rank = 0;
-        while (rank < n && tail + mass <= limit)
-        {
-            tail += mass;
-            mass = mass * (n - rank) / (rank + 1);
-            rank++;
-        }
-        if (rank == 0) return null;
-        double coverage = 1 - 2 * Math.Exp(BigInteger.Log(tail) - n * Math.Log(2));
-        return new(sortedRatios[rank - 1], sortedRatios[n - rank], rank, coverage);
+        var (rank, coverage) = SignRank(sortedRatios.Length, gate);
+        return rank == 0 ? null : new(sortedRatios[rank - 1], sortedRatios[^rank], rank, coverage);
     }
 
-    // Hodges–Lehmann estimate and Wilcoxon signed-rank interval on log ratios. The interval runs
-    // between Walsh averages k and M−k+1 of the M = n(n+1)/2 sorted pairwise means, where k is the
-    // largest rank whose lower null tail P(T ≤ k−1) fits half the error budget. Exact null distribution
-    // up to 400 blocks, normal approximation with continuity correction above. Ties make it approximate.
-    internal static (double Effect, RatioInterval? Interval) Wilcoxon(double[] logRatios, Gate gate)
+    internal static BigInteger OrderCount(int n)
     {
-        int n = logRatios.Length;
-        if (n > Gate.MaxWilcoxonBlocks)
-            throw new InvalidDataException($"The Wilcoxon interval supports at most {Gate.MaxWilcoxonBlocks} blocks. Use the sign interval.");
-        var walsh = new double[(long)n * (n + 1) / 2];
-        int m = 0;
-        for (int i = 0; i < n; i++)
-            for (int j = i; j < n; j++)
-                walsh[m++] = (logRatios[i] + logRatios[j]) / 2;
-        Array.Sort(walsh);
-        double effect = Math.Exp(Steady.Median(walsh));
-        double budget = (double)(1 - gate.Confidence) / (2 * gate.FamilySize);
-        var lowerTail = LowerTail(n, m);
-        int k = 0;
-        while (k < m && lowerTail(k) <= budget) k++;
-        if (k == 0) return (effect, null);
-        double coverage = 1 - 2 * lowerTail(k - 1);
-        return (effect, new RatioInterval(Math.Exp(walsh[k - 1]), Math.Exp(walsh[m - k]), k, coverage, "wilcoxon"));
+        int half = n / 2;
+        BigInteger choose = 1;
+        for (int j = 1; j <= half; j++) choose = choose * (n - j + 1) / j;
+        return n % 2 == 0 ? choose : 2 * choose;
     }
 
-    // P(T ≤ t) for the signed-rank statistic of n untied observations under the null hypothesis.
-    private static Func<int, double> LowerTail(int n, int m)
+    // Count balanced orders within d mismatches of the slot pattern most favorable
+    // to a false verdict. See docs/design.md for the central patterns and proof.
+    internal static (int Rank, double Coverage) SignRank(int n, Gate gate)
     {
-        if (n > 400)
+        var (numerator, denominator) = gate.TailBudget();
+        BigInteger total = OrderCount(n);
+        BigInteger limit = total * numerator / denominator;
+        int m = n / 2, rank = 0;
+        BigInteger choose = 1, centralTail = 0, adjacentTail = 0, admitted = 0;
+        for (int d = 0; d < n; d++)
         {
-            double mean = m / 2.0, sd = Math.Sqrt(n * (n + 1.0) * (2 * n + 1) / 24);
-            return t => NormalCdf((t + 0.5 - mean) / sd);
+            int i = d / 2;
+            BigInteger square = choose * choose; // C(m, i)^2
+            BigInteger worst;
+            if (n % 2 == 0)
+            {
+                // Centers with m and m-1 ones admit even and odd distances respectively.
+                if (d % 2 == 0) centralTail += square;
+                else adjacentTail += square * (m - i) * (m + 1) / ((BigInteger)m * (i + 1));
+                worst = BigInteger.Max(centralTail, adjacentTail);
+            }
+            else
+            {
+                // The central pattern has m ones; both allowed order totals contribute.
+                centralTail += square * (m + 1) / (d % 2 == 0 ? m + 1 - i : i + 1);
+                worst = centralTail;
+            }
+            if (worst > limit) break;
+            admitted = worst;
+            rank = d + 1;
+            if (d % 2 == 1) choose = choose * (m - i) / (i + 1);
         }
-        // Probabilities rather than counts: halving at each step keeps every value finite.
-        var p = new double[m + 1];
-        p[0] = 1;
-        int top = 0;
-        for (int i = 1; i <= n; i++)
-        {
-            top += i;
-            for (int t = top; t >= 0; t--)
-                p[t] = (p[t] + (t >= i ? p[t - i] : 0)) / 2;
-        }
-        var cumulative = new double[m + 1];
-        double sum = 0;
-        for (int t = 0; t <= m; t++) cumulative[t] = sum += p[t];
-        return t => cumulative[t];
-    }
-
-    // Abramowitz and Stegun 7.1.26 through erf. Absolute error below 1.5e-7, ample for a rank choice.
-    private static double NormalCdf(double z)
-    {
-        double x = Math.Abs(z) / Math.Sqrt(2), t = 1 / (1 + 0.3275911 * x);
-        double erf = 1 - t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429)))) * Math.Exp(-x * x);
-        return z >= 0 ? (1 + erf) / 2 : (1 - erf) / 2;
+        return rank == 0 ? (0, 0) : (rank, 1 - 2 * Math.Exp(BigInteger.Log(admitted) - BigInteger.Log(total)));
     }
 }

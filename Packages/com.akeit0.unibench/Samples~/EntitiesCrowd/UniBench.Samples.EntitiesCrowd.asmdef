@@ -8,10 +8,6 @@
     "Unity.Mathematics",
     "Unity.Collections"
   ],
-  "includePlatforms": [
-    "WindowsStandalone64",
-    "macOSStandalone"
-  ],
   "defineConstraints": [
     "UNIBENCH",
     "UNIBENCH_ENTITIES"

@@ -7,6 +7,11 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>unibench</ToolCommandName>
     <PackageId>UniBench.Cli</PackageId>
+    <Description>Build Unity players, measure startup and steady-state performance, and compare results across launches.</Description>
+    <RepositoryUrl>https://github.com/akeit0/UniBench</RepositoryUrl>
+    <PackageProjectUrl>$(RepositoryUrl)</PackageProjectUrl>
+    <!-- Exclude checkout-specific Source Link URLs and embedded local PDB paths from release tools. -->
+    <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
     <!-- The bundled runtime package is the single source of the shared release version. -->
     <RuntimePackageManifest>$(MSBuildThisFileDirectory)../../Packages/com.akeit0.unibench/package.json</RuntimePackageManifest>
     <Version>$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText($(RuntimePackageManifest))), '(?&lt;="version"\s*:\s*")[^"]+'))</Version>
@@ -16,12 +21,45 @@
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="Perfolizer" Version="[0.7.5]" />
     <Compile Remove="Editor/BenchmarkBuild.cs" />
     <EmbeddedResource Include="Editor/BenchmarkBuild.cs" LogicalName="UniBench.BenchmarkBuild.cs" />
     <Content Include="../../Packages/com.akeit0.unibench/**/*"
              Exclude="../../Packages/com.akeit0.unibench/**/*.gen.csproj;../../Packages/com.akeit0.unibench/**/*.gen.csproj.meta"
              LinkBase="RuntimePackage" CopyToOutputDirectory="PreserveNewest" Pack="false" />
+    <Compile Include="../../Packages/com.akeit0.unibench/Editor/SourceCheckout.cs" Link="SourceCheckout.cs" />
     <Compile Include="../../Packages/com.akeit0.unibench/Runtime/SteadyProtocol.cs" Link="SteadyProtocol.cs" />
     <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <None Include="../../THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="/" />
   </ItemGroup>
+  <!-- Recheck on incremental builds. AssemblyMetadata participates in the SDK's assembly-info cache key. -->
+  <Target Name="RecordCliCheckout" BeforeTargets="GetAssemblyVersion">
+    <!-- A source archive can be unpacked inside another repository. Only attribute a tracked project. -->
+    <Exec Command="git ls-files --error-unmatch -- UniBench.Cli.csproj" WorkingDirectory="$(MSBuildProjectDirectory)"
+          StandardOutputImportance="Low" StandardErrorImportance="Low" IgnoreExitCode="true" IgnoreStandardErrorWarningFormat="true">
+      <Output TaskParameter="ExitCode" PropertyName="_CliTrackedExit" />
+    </Exec>
+    <Exec Condition="'$(_CliTrackedExit)' == '0'" Command="git --no-optional-locks rev-parse --verify HEAD" WorkingDirectory="$(MSBuildProjectDirectory)"
+          ConsoleToMSBuild="true" StandardOutputImportance="Low" StandardErrorImportance="Low"
+          IgnoreExitCode="true" IgnoreStandardErrorWarningFormat="true">
+      <Output TaskParameter="ConsoleOutput" ItemName="_CliHead" />
+      <Output TaskParameter="ExitCode" PropertyName="_CliHeadExit" />
+    </Exec>
+    <Exec Condition="'$(_CliTrackedExit)' == '0'" Command="git --no-optional-locks status --porcelain=v1 --untracked-files=normal --ignore-submodules=none"
+          WorkingDirectory="$(MSBuildProjectDirectory)" ConsoleToMSBuild="true" StandardOutputImportance="Low"
+          StandardErrorImportance="Low" IgnoreExitCode="true" IgnoreStandardErrorWarningFormat="true">
+      <Output TaskParameter="ConsoleOutput" ItemName="_CliStatus" />
+      <Output TaskParameter="ExitCode" PropertyName="_CliStatusExit" />
+    </Exec>
+    <PropertyGroup>
+      <IncludeSourceRevisionInInformationalVersion Condition="'$(_CliTrackedExit)' != '0'">false</IncludeSourceRevisionInInformationalVersion>
+      <_CliWorktree>unknown</_CliWorktree>
+      <_CliWorktree Condition="'$(_CliStatusExit)' == '0' and '@(_CliStatus->Count())' == '0'">clean</_CliWorktree>
+      <_CliWorktree Condition="'$(_CliStatusExit)' == '0' and '@(_CliStatus->Count())' != '0'">dirty</_CliWorktree>
+    </PropertyGroup>
+    <ItemGroup>
+      <AssemblyMetadata Include="UniBenchCommit" Value="@(_CliHead)" Condition="'$(_CliHeadExit)' == '0'" />
+      <AssemblyMetadata Include="UniBenchWorktree" Value="$(_CliWorktree)" />
+    </ItemGroup>
+  </Target>
 </Project>

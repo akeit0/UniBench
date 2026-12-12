@@ -1,0 +1,2 @@
+# The generator embeds a multiline C# template in the shipped DLL.
+/src/UniBench.SourceGenerator/BenchmarkGenerator.cs text eol=lf

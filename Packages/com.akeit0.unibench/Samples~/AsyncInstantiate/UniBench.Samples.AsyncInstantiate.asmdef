@@ -3,9 +3,7 @@
   "references": [
     "UniBench.Runtime"
   ],
-  "defineConstraints": ["UNIBENCH"],
-  "includePlatforms": [
-    "WindowsStandalone64",
-    "macOSStandalone"
+  "defineConstraints": [
+    "UNIBENCH"
   ]
 }

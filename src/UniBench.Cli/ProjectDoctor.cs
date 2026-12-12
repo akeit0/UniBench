@@ -12,13 +12,15 @@ internal sealed record Diagnosis(string Project, string PinnedEditor, string Sel
 internal static class ProjectDoctor
 {
     internal static async Task<(int Code, string Output, string Error)> Invoke(string executable, IEnumerable<string> args,
-        CancellationToken cancel)
+        CancellationToken cancel, IReadOnlyDictionary<string, string>? environment = null)
     {
         var start = new ProcessStartInfo(executable)
         {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
         };
         foreach (string arg in args) start.ArgumentList.Add(arg);
+        if (environment != null)
+            foreach (var (key, value) in environment) start.Environment[key] = value;
         cancel.ThrowIfCancellationRequested();
         using var process = Process.Start(start) ?? throw new IOException("Could not start " + executable);
         var output = process.StandardOutput.ReadToEndAsync(cancel);
@@ -54,6 +56,27 @@ internal static class ProjectDoctor
         }
     }
 
+    internal static string PinnedVersion(string project)
+    {
+        var match = Regex.Match(File.ReadAllText(Path.Combine(project, "ProjectSettings", "ProjectVersion.txt")),
+            @"(?m)^m_EditorVersion:\s*(\S+)");
+        if (!match.Success) throw new InvalidDataException("ProjectVersion.txt is missing m_EditorVersion.");
+        return match.Groups[1].Value;
+    }
+
+    internal static async Task<(string Contents, string Executable)> LocateEditor(string version, CancellationToken cancel)
+    {
+        using var paths = JsonDocument.Parse(await Unity(["editors", "path", version, "--json", "--non-interactive"], cancel));
+        var editor = paths.RootElement.GetProperty("data");
+        if (editor.GetProperty("version").GetString() != version) throw new IOException($"Editor {version} must be installed exactly.");
+        string root = editor.GetProperty("path").GetString()!;
+        string contents = OperatingSystem.IsWindows() ? Path.Combine(root, "Editor") :
+            Path.Combine(root.EndsWith(".app", StringComparison.Ordinal) ? root : Path.Combine(root, "Unity.app"), "Contents");
+        string executable = Path.Combine(contents, OperatingSystem.IsWindows() ? "Unity.exe" : "MacOS/Unity");
+        if (!File.Exists(executable)) throw new IOException("Missing editor executable: " + executable);
+        return (contents, executable);
+    }
+
     internal static async Task<Diagnosis> Inspect(string project, string target, string? backend, string? version,
         CancellationToken cancel)
     {
@@ -72,13 +95,11 @@ internal static class ProjectDoctor
             if (!File.Exists(local) && !File.Exists(Path.Combine(local, "package.json")))
                 throw new IOException($"Local package {name} is missing at {local}.");
         }
-        var match = Regex.Match(File.ReadAllText(Path.Combine(project, "ProjectSettings", "ProjectVersion.txt")),
-            @"(?m)^m_EditorVersion:\s*(\S+)");
-        if (!match.Success) throw new InvalidDataException("ProjectVersion.txt is missing m_EditorVersion.");
-        string pinned = match.Groups[1].Value;
+        string pinned = PinnedVersion(project);
         version ??= pinned;
         bool windows = target == "win-x64";
-        if (!windows && target != "macos-arm64") throw new ArgumentException("Use --target win-x64 or macos-arm64.");
+        bool ios = target == "ios-arm64";
+        if (!windows && !ios && target != "macos-arm64") throw new ArgumentException("Use --target win-x64, macos-arm64 or ios-arm64.");
         if (backend != null && backend is not ("mono" or "il2cpp" or "coreclr"))
             throw new ArgumentException("Use --backend mono, il2cpp or coreclr.");
         string cli = await Unity(["--version"], cancel);
@@ -94,21 +115,25 @@ internal static class ProjectDoctor
                     $"Run unity install {version}, or pass --editor-version with an installed editor " +
                     $"({(versions.Count == 0 ? "none found" : string.Join(", ", versions))}).");
         }
-        using var paths = JsonDocument.Parse(await Unity(["editors", "path", version, "--json", "--non-interactive"], cancel));
-        var editor = paths.RootElement.GetProperty("data");
-        if (editor.GetProperty("version").GetString() != version) throw new IOException($"Editor {version} must be installed exactly.");
-        string root = editor.GetProperty("path").GetString()!;
-        string contents = OperatingSystem.IsWindows() ? Path.Combine(root, "Editor") :
-            Path.Combine(root.EndsWith(".app", StringComparison.Ordinal) ? root : Path.Combine(root, "Unity.app"), "Contents");
-        string executable = Path.Combine(contents, OperatingSystem.IsWindows() ? "Unity.exe" : "MacOS/Unity");
-        if (!File.Exists(executable)) throw new IOException("Missing editor executable: " + executable);
-        string module = windows ? "WindowsStandaloneSupport" : "MacStandaloneSupport";
+        var (contents, executable) = await LocateEditor(version, cancel);
+        string module = ios ? "iOSSupport" : windows ? "WindowsStandaloneSupport" : "MacStandaloneSupport";
         // Unity Hub on macOS installs platform modules beside Unity.app; older layouts keep them inside the bundle.
         string[] playbackRoots = OperatingSystem.IsWindows() ? [Path.Combine(contents, "Data", "PlaybackEngines")] :
             [Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(contents)!)!, "PlaybackEngines"), Path.Combine(contents, "PlaybackEngines")];
         List<Capability> rows = [];
-        foreach (string lane in backend == null ? new[] { "mono", "il2cpp", "coreclr" } : [backend])
+        foreach (string lane in backend != null ? new[] { backend } : ios ? ["il2cpp"] : ["mono", "il2cpp", "coreclr"])
         {
+            if (ios)
+            {
+                var modules = playbackRoots.Select(root => Path.Combine(root, module)).ToArray();
+                string? installedModule = modules.FirstOrDefault(Directory.Exists);
+                string? tools = OperatingSystem.IsMacOS() ? await NativeToolchain(false, cancel, "iphoneos") : null;
+                string? missing = lane != "il2cpp" ? "iOS players require IL2CPP." :
+                    installedModule == null ? $"Install iOS Build Support for Unity {version}." :
+                    tools == null ? "iOS builds require macOS and Xcode with the iPhoneOS SDK." : null;
+                rows.Add(new(lane, missing == null ? "candidate" : "unavailable", installedModule ?? modules[0], tools ?? "", missing));
+                continue;
+            }
             string name = $"{(windows ? "win64" : "macos_arm64")}_player_nondevelopment_{lane}";
             bool HasPlayer(string variation) => windows ? File.Exists(Path.Combine(variation, "WindowsPlayer.exe")) &&
                 File.Exists(Path.Combine(variation, "UnityPlayer.dll")) : Directory.Exists(Path.Combine(variation, "UnityPlayer.app"));
@@ -129,14 +154,14 @@ internal static class ProjectDoctor
         return new(project, pinned, version, executable, cli, pipeline, target, windows ? "x64" : "arm64", rows);
     }
 
-    private static async Task<string?> NativeToolchain(bool windows, CancellationToken cancel)
+    internal static async Task<string?> NativeToolchain(bool windows, CancellationToken cancel, string appleSdk = "macosx")
     {
         if (windows != OperatingSystem.IsWindows()) return null;
         if (!windows)
         {
             if (!File.Exists("/usr/bin/xcrun")) return null;
-            var clang = await Invoke("/usr/bin/xcrun", ["--sdk", "macosx", "--find", "clang++"], cancel);
-            var sdk = await Invoke("/usr/bin/xcrun", ["--sdk", "macosx", "--show-sdk-path"], cancel);
+            var clang = await Invoke("/usr/bin/xcrun", ["--sdk", appleSdk, "--find", "clang++"], cancel);
+            var sdk = await Invoke("/usr/bin/xcrun", ["--sdk", appleSdk, "--show-sdk-path"], cancel);
             return File.Exists(clang.Output.Trim()) && Directory.Exists(sdk.Output.Trim()) ? clang.Output.Trim() + " / " + sdk.Output.Trim() : null;
         }
         string programs = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);

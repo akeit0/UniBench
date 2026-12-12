@@ -14,7 +14,8 @@ import subprocess
 import tempfile
 import uuid
 
-from startup import check_player, invoke, read
+from archive import read
+from startup import check_player, invoke
 
 
 def check_normal(player, directory, list_request):
@@ -76,8 +77,8 @@ def main():
 using UniBench;
 using UnityEngine;
 static class ConsumerCase {
-    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
-    static void Register() => BenchmarkSuite.Configure += s => s.Case("consumer/value").Measure(() => 42).Expect(42);
+    [BenchmarkRegistration]
+    internal static void Configure(BenchmarkSuite s) => s.Case("consumer/value").Measure(() => 42).Expect(42);
 }
 """)
     editor = project / "Assets/Editor"
